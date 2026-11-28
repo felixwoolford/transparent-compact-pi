@@ -16,8 +16,6 @@ The verbatim compaction system plays particularly nicely with manual pruning of 
 
 The extension is particularly suited to capable local models with reasonably large context windows (over 128k tokens), such as Qwen 3.8 27B running on llama.cpp with an RTX 5090, but it is also effective with frontier models and larger context windows.
 
-Because this compaction method is instantaneous, free, and doesn't disrupt the agent's continuity as much as summary methods, I personally use it much more aggressively than I used to use model-summary compaction. Whereas with model summary it is tempting to try to squeeze as much into the full context window as possible before compaction, now I tend to compact just before any new subtask, so that the context stays lean.
-
 ## Install
 
 ```bash
