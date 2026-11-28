@@ -40,8 +40,9 @@ Tool stubs do not preserve the full supporting material. Most output
 and detailed payloads are omitted. Inline observations are historical, not verification
 of unshown details or current state. Unlabelled calls do not establish exit 0 or passing tests.
 
-Prefer `context_lookup` for historical recovery. If you only need to expand one
-visible tool stub or truncated passage, quote it to `context_expand` instead.
+Prefer `context_lookup` for historical recovery. To recover one visible tool call’s
+arguments and recorded result, quote its stub to `context_expand`. You can also
+quote a custom-message excerpt or truncated passage to expand it.
 
 Ask `context_lookup` a **specific historical question** to recover hidden supporting
 evidence. This can avoid repeating slow or unreliable research. For example:

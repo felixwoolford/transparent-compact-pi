@@ -156,7 +156,7 @@ module.exports = async function (h) {
 
   // A third cut that SUMMARIZES both old managed messages. Ordinary custom
   // messages become stubs; user quotes must not be stripped by string matching.
-  const ordinary = manager.appendCustomMessageEntry("ordinary", "CUSTOM_CONTENT_REMOVED", true);
+  const ordinary = manager.appendCustomMessageEntry("ordinary", "CUSTOM_CONTENT_REMOVED", false);
   const quoted = manager.appendMessage(user("Quoted text: **Evidence boundary:** is the label we discussed."));
   const nextTail = manager.appendMessage(user("Third retained tail."));
   const c3 = await compact(ext, ctx, [task, firstFooter, answer, secondFooter, ordinary, quoted], nextTail, "overflow");

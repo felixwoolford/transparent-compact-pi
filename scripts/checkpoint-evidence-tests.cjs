@@ -101,7 +101,9 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   // The cap is off: removing bodies is compaction policy, not size trimming.
   custom.appendCustomEntry("transparent-compact:cap-compaction", { mode: "off", budget: { unit: "chars", value: 80000 } });
   const cases = [
-    { type: "third-party:background-result", content: "CUSTOM_OUTPUT_SECRET\n" + "output\n".repeat(500), display: true },
+    { type: "shell-background-result", content: '<shell_background_result id="bg-4">\n[bg-4 · failed · exit 1 · 31.7s]\n' + "one longer line of process output\n".repeat(450) + "CUSTOM_OUTPUT_SECRET", display: true },
+    { type: "shell-background-ready", content: "Background result ready: bg-4.", display: true },
+    { type: "another-extension", content: [text("first block"), { type: "image", data: "CUSTOM_IMAGE_SECRET", mimeType: "image/png" }, text("second block")], display: true },
     { type: "unrelated:instructions", content: [text("CUSTOM_INSTRUCTIONS_SECRET"),
       { type: "image", data: "CUSTOM_IMAGE_SECRET", mimeType: "image/png" }], display: false },
     { type: "empty", content: "", display: true },
@@ -115,13 +117,16 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   const customResult = await compact(ext, customCtx, customIds, customTail);
   const stubs = customResult.details.span.lines;
   assert.equal(stubs.length, cases.length);
-  for (const c of cases.slice(0, 3)) {
-    assert(stubs.includes(`[Custom message]: custom(type=${JSON.stringify(c.type)}) [content removed — use context_lookup]`));
-  }
-  assert(stubs.every((line) => line.length < 300 && !line.includes("\n") && line.endsWith("[content removed — use context_lookup]")),
+  const targets = customResult.details.expansionTargets;
+  assert.deepEqual(targets.map(t => t.source.entryId), customIds.slice(0, 3), "only displayed text is expandable");
+  assert(stubs[0].includes("[bg-4 · failed · exit 1 · 31.7s]"));
+  assert(stubs[0].split(" → ")[1].length <= 160 && JSON.parse(stubs[0].split(" → ")[1]).endsWith("…"));
+  assert(stubs[1].includes(cases[1].content));
+  assert(stubs[2].includes('"first block\\nsecond block"'));
+  assert(stubs.every((line) => line.length < 360 && !line.includes("\n")),
     "even multiline/oversized types produce bounded one-line stubs");
   assert(stubs.at(-1).includes("…"), "long custom types are abbreviated like tool arguments");
-  for (const checkpoint of [customResult.summary, JSON.stringify(stubs)]) {
+  for (const checkpoint of [customResult.summary, JSON.stringify(customResult.details)]) {
     for (const secret of ["CUSTOM_OUTPUT_SECRET", "CUSTOM_INSTRUCTIONS_SECRET", "CUSTOM_IMAGE_SECRET", "CUSTOM_DETAILS_SECRET", "CUSTOM_LONG_TYPE_SECRET"])
       assert(!checkpoint.includes(secret), secret);
   }
@@ -134,6 +139,17 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   const customRepeated = await compact(ext, customCtx, [customTail], customNextTail);
   for (const stub of stubs) assert(customRepeated.summary.includes(stub), "saved stubs survive repeated compaction");
   assert(!customRepeated.summary.includes("CUSTOM_OUTPUT_SECRET"));
-  assert(!customRepeated.summary.includes("CUSTOM_TAIL_VERBATIM"), "the former tail body is removed when newly compacted");
+  // Exercise the public quote/continuation protocol after a second compaction.
+  const expand = async (query) => (await ext.tools.context_expand.execute("custom", query, undefined, undefined, customCtx)).content[0].text;
+  const firstPage = await expand({ text: stubs[0] });
+  const cursor = /^cursor: ([\w-]+)$/m.exec(firstPage)?.[1]; assert(cursor);
+  const body = (reply) => reply.slice(reply.indexOf("\n") + 1).split("\n\nMore content is available.")[0];
+  assert.equal(body(firstPage) + body(await expand({ text: stubs[0], cursor })), cases[0].content);
+  assert.equal(body(await expand({ text: cases[1].content })), cases[1].content, "readiness does not expand to a different event");
+  assert.equal(body(await expand({ text: "first block" })), "first block\nsecond block");
+  assert(!(await expand({ text: "CUSTOM_OUTPUT_SECRET" })).startsWith("Historical expansion"), "omitted text is not indexed");
+  assert(!(await expand({ text: "unrelated:instructions" })).startsWith("Historical expansion"));
+  custom.getEntry(customIds[1]).content = "different notice";
+  assert((await expand({ text: cases[1].content })).includes("unavailable"), "a different source cannot satisfy the saved digest");
   assert.deepEqual(fs.readdirSync(cwd), [], "evidence metadata requires no disk snapshots");
 };

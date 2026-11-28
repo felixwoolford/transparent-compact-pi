@@ -38,7 +38,7 @@ import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
 import { CAP_ENTRY, parseCapBudget, capBudgetText, sessionPreferences } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
 import { registerSettingsMenu } from "./lib/settings-menu.js";
-import { expandTargets, expansionDigest, formatExpansionResult, pairedToolResults } from "./lib/context-expansion.js";
+import { displayedCustomText, expandTargets, expansionDigest, formatExpansionResult, pairedToolResults } from "./lib/context-expansion.js";
 import type { ExpansionAnchor, ExpansionQuery, ExpansionResult, ExpansionTarget } from "./lib/context-expansion.js";
 import { ToolRenderer, TOOL_DISPLAY_EXPLANATION } from "./lib/tool-stubs/renderer.mjs";
 import { checkpointPath } from "./lib/tool-stubs/display.mjs";
@@ -412,7 +412,10 @@ function commandHints(command: string): { tests: boolean; network: boolean; hist
 }
 
 function observationQuote(text: string): string {
-  if (JSON.stringify(text).length <= cfg.argSnippetChars) return JSON.stringify(text);
+  if (text.length <= cfg.argSnippetChars) {
+    const quoted = JSON.stringify(text);
+    if (quoted.length <= cfg.argSnippetChars) return quoted;
+  }
   // Unlike a generic argument prefix, keep output quotations closed and escaped
   // even when the source contains control characters or ends at a surrogate.
   let end = Math.min(text.length, cfg.argSnippetChars);
@@ -541,12 +544,16 @@ async function summarizeMessages(messages: AgentMessage[], renderer: ToolRendere
         lines.push(renderToolLine(calls, NORMAL_PREVIEW_CHARS, prefix));
         break;
       }
-      case "custom":
-        // Our instruction envelope is regenerated, not conversation prose.
-        // Keep originals in raw history, but never carry old checklists into spans.
-        if (m.customType !== REORIENT_MESSAGE)
-          lines.push(`[Custom message]: ${renderToolStub(await renderer.render("custom", { type: m.customType }))} ${guidance("[content removed — use context_lookup]")}`);
+      case "custom": {
+        if (m.customType === REORIENT_MESSAGE) break; // Regenerated, never carried into spans.
+        const stub = renderToolStub(await renderer.render("custom", { type: m.customType }));
+        const text = displayedCustomText(m);
+        if (entryId && text) expansionAnchors.push({ index: lines.length,
+          source: { kind: "custom", entryId, digest: expansionDigest([m.customType, text]) } });
+        const suffix = text ? `→ ${observationQuote(text)}` : guidance("[content removed — use context_lookup]");
+        lines.push(`[Custom message]: ${stub} ${suffix}`);
         break;
+      }
       case "branchSummary":
       case "compactionSummary":
         lines.push(`[${msg.role === "branchSummary" ? "Branch summary" : "Compaction summary"}]: ${String(m.summary ?? "")}`);
@@ -991,7 +998,7 @@ async function buildMechanicalSummary(opts: {
   if (opts.revisedAt) parts.push(`${REVISION_NOTE_PREFIX}${opts.revisedAt}. No additional history was compacted; the verbatim boundary is unchanged.`);
   parts.push(TOOL_DISPLAY_EXPLANATION);
   parts.push("- [tool error] means the result was flagged as an error; [unknown] means no safely matched result/status. Unlabelled does NOT establish exit 0 or passing tests. → exit N is a reported shell status; output: quotes/extracts selected output, not an inferred verdict. Everything shown is historical. Legacy [ok] only means not flagged as a tool error; legacy calls without status are unknown.");
-  parts.push(guidance("- Newly compacted custom messages are kept only as type stubs (long types abbreviated); their content is removed and remains recoverable in the session through context_lookup. Stored canonical spans are unchanged; their presentation may tighten under the cap."));
+  parts.push(guidance("- Custom-message stubs may quote displayed text; full text remains in the session. Stored canonical spans are unchanged; their presentation may tighten under the cap."));
   parts.push(
     "- pi keeps the most recent part of the conversation verbatim (its `keepRecentTokens` setting). The spans below cover only what came *before* that. The retained verbatim conversation begins after the explicit boundary marker at the end of this checkpoint.",
   );
@@ -2066,7 +2073,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "context_expand",
     label: "Context expansion",
-    description: "Use `context_expand` to expand one visible compacted tool stub or truncated passage by quoting it. Ambiguous matches return candidates; large results are paginated. Use for focused recovery rather than exploration; prefer `context_lookup` for historical questions, locating relevant evidence, or broader recovery.",
+    description: "Use `context_expand` to expand one visible compacted tool stub, custom-message excerpt, or truncated passage by quoting it. Ambiguous matches return candidates; large results are paginated. Use for focused recovery rather than exploration; prefer `context_lookup` for historical questions, locating relevant evidence, or broader recovery.",
     parameters: Type.Object({
       text: Type.String({ minLength: 1, maxLength: 4000, description: "Literal text copied from the compacted stub or truncated passage to expand." }),
       selector: Type.Optional(Type.String({ description: "Candidate selector returned by an ambiguous response. Repeat the original text unchanged." })),

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.4
+
+- Newly compacted checkpoints quote up to 160 characters from displayed custom
+  messages, such as background job notices. Use `context_expand` on the excerpt
+  to recover the message’s full recorded text.
+
 ## 0.13.2
 
 - Add `/compact-settings` with session/project/global saves and a scoped-model

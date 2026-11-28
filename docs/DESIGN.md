@@ -13,7 +13,7 @@ extension builds a checkpoint without changing that boundary or calling a model:
 | Tool calls | Short signatures with outcome labels; full arguments and outputs remain recoverable. |
 | Assistant thinking | Removed from the checkpoint; retained in the raw session. |
 | Tool outputs | Mostly removed; selected bash observations and explicitly retained reads remain. All remain in raw history. |
-| Custom messages | Short type stubs marked `content removed`; bodies remain in the raw session. Managed re-orientation messages are regenerated instead. |
+| Custom messages | Type stubs with a bounded quote of displayed text when available; bodies remain in the raw session. Managed re-orientation messages are regenerated instead. |
 | Recent conversation | Pi keeps its normal verbatim tail. |
 | Earlier compacted spans | Re-rendered chronologically, without repeated model summarization. |
 
@@ -114,10 +114,10 @@ When omitted observations, payloads, or provenance are needed, prefer
 ENTRY ids for targeted follow-up questions. For current state, inspect files.
 There is no required-document reread checklist.
 
-All newly compacted custom messages follow the same stub policy, regardless of
-extension, display setting, or content format. Long type names are abbreviated
-like tool-call arguments. This applies even with the cap disabled. Previously
-saved canonical spans are not rewritten; older custom-message bodies may remain in them.
+Displayed custom messages with text get one escaped, bounded quote, without interpreting
+extension-specific formats. Quoting that stub to `context_expand` recovers just its
+recorded text. Hidden and non-text messages remain type-only; neither extension details
+nor image data are included. Previously saved spans and their recovery paths are unchanged.
 
 ### User-controlled turn filtering
 
@@ -606,7 +606,7 @@ then regenerate one envelope around the entire accumulated compacted context.
 Old generated checklists therefore do not accumulate inside spans or the active
 tail. Their original entries remain in raw session history for recovery/audit.
 User and assistant prose is never stripped by matching instruction text. Other
-custom messages become type stubs regardless of whether their content resembles
+custom messages follow the ordinary custom-message policy even if their content resembles
 instructions. Opaque inherited model summaries/legacy checkpoints are likewise not rewritten
 to remove text that looks like an old instruction envelope.
 

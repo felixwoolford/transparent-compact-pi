@@ -7,7 +7,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 export type ExpansionSource = (
   | { kind: "tool"; entryId: string; blockIndex: number; callId: string; name: string }
-  | { kind: "prose" | "bash"; entryId: string }
+  | { kind: "prose" | "bash" | "custom"; entryId: string }
 ) & { digest: string };
 export interface ExpansionAnchor { index: number; source: ExpansionSource; callIndex?: number }
 export interface ExpansionTarget { text: string; source: ExpansionSource }
@@ -56,6 +56,10 @@ function textContent(content: unknown, separator = ""): string {
   if (typeof content === "string") return content;
   return Array.isArray(content) ? content.filter((block) => block?.type === "text" && typeof block.text === "string")
     .map((block) => block.text).join(separator) : "";
+}
+// Only the displayed text participates: never copy extension details or image data.
+export function displayedCustomText(message: { display?: boolean; content?: unknown }): string {
+  return message.display === true ? textContent(message.content, "\n") : "";
 }
 const imageCount = (content: unknown) => Array.isArray(content) ? content.filter((block) => block?.type === "image").length : 0;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
@@ -139,8 +143,10 @@ export function expandTargets(entries: readonly SessionEntry[], targets: readonl
     return { status: "ambiguous", total: matches.length, candidates, ...(end < matches.length ? { nextCursor: cursor(key, end) } : {}) };
   }
   const source = selected.target.source, entry = entries[positions.get(source.entryId) ?? -1];
-  if (!entry || entry.type !== "message") return { status: "unavailable" };
-  const m = entry.message as unknown as Record<string, any>;
+  if (!entry) return { status: "unavailable" };
+  const m: Record<string, any> | undefined = entry.type === "message" ? entry.message :
+    entry.type === "custom_message" && source.kind === "custom" ? { ...entry, role: "custom" } : undefined;
+  if (!m) return { status: "unavailable" };
   const entryIds = [entry.id];
   let content: string;
   if (source.kind === "tool") {
@@ -155,6 +161,10 @@ export function expandTargets(entries: readonly SessionEntry[], targets: readonl
       toolName: result.toolName, isError: result.isError, text: textContent(result.content),
       imagesOmitted: imageCount(result.content), ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
     } : null }, null, 2);
+  } else if (source.kind === "custom") {
+    if (m.role !== "custom" || m.display !== true) return { status: "unavailable" };
+    content = displayedCustomText(m);
+    if (hash([m.customType, content]) !== source.digest) return { status: "unavailable" };
   } else if (source.kind === "bash") {
     if (m.role !== "bashExecution" || hash([m.command ?? "", m.output ?? ""]) !== source.digest) return { status: "unavailable" };
     content = JSON.stringify({ command: m.command, output: m.output, exitCode: m.exitCode, cancelled: m.cancelled, truncated: m.truncated }, null, 2);
