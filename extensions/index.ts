@@ -797,8 +797,6 @@ const REORIENT_BLOCK = `**Post-compaction re-orientation.** ${RECOVERY_HISTORY_N
 2. If this is a Git repository, run \`git status\` and review uncommitted work. Re-verify build/test state if you are about to rely on it.
 3. **Distinguish earlier claims from supporting evidence.** Retained assistant prose records what was said, not independent verification. If a task-relevant claim has uncertain provenance or conflicts with new evidence, check its supporting output (using \`context_lookup\` if hidden) or the current source before treating it as established; label unresolved claims unverified. Retrieved reasoning remains a historical hypothesis, and historical outputs do not establish current file or build/test state.`;
 
-const REVISION_NOTE_PREFIX = "- Checkpoint context revised: ";
-
 const RECOVERY_INSTRUCTIONS = `**Recovering hidden details.** Use \`context_lookup\` with a specific historical question: a subagent searches this conversation's full session history and returns relevant findings.`;
 
 const EVIDENCE_BOUNDARY_RULE = "**Evidence boundary:** Tool stubs omit supporting details. Most output and detailed payloads are omitted. Inline observations are historical, not verification of unshown details or current state. Prefer `context_lookup` for omitted observations or provenance. To expand a specific visible tool stub directly, quote it to `context_expand`. Inspect sources for current state.";
@@ -862,14 +860,12 @@ function contextNoticeTokens(messages: AgentMessage[], reminder: AgentMessage): 
   if (end < 0) throw new Error("Cannot identify the checkpoint introduction.");
   let header = first.summary.slice(0, end), content = reminder.content;
   const body = first.summary.slice(end);
-  const revision = header.split("\n").find((line) => line.startsWith(REVISION_NOTE_PREFIX)) ?? "";
-  const notes: NoticeTokens = { pruning: 0, revision: 0, fidelity: 0 };
-  const parts: [keyof NoticeTokens, string][] = [["pruning", FILTER_EXPLANATION], ["revision", revision], ["fidelity", FIDELITY_EXPLANATION]];
+  const notes: NoticeTokens = { pruning: 0, fidelity: 0 };
+  const parts: [keyof NoticeTokens, string][] = [["pruning", FILTER_EXPLANATION], ["fidelity", FIDELITY_EXPLANATION]];
   for (const [kind, text] of parts) {
-    if (!text) continue;
     const before = messageTokens([{ ...first, summary: header + body }, { ...reminder, content }]);
     header = header.replace(`${text}\n`, "");
-    if (kind !== "revision") content = content.replace(`\n\n${text}`, "");
+    content = content.replace(`\n\n${text}`, "");
     notes[kind] = before - messageTokens([{ ...first, summary: header + body }, { ...reminder, content }]);
   }
   return notes;
@@ -877,11 +873,10 @@ function contextNoticeTokens(messages: AgentMessage[], reminder: AgentMessage): 
 
 async function buildMechanicalSummary(opts: {
   reason: string; // pi's raw reason: "manual" | "threshold" | "overflow"
-  tokensBefore: number;
   branchEntries: SessionEntry[];
   now: string;
   spanLines: string[]; // this compaction's own span, un-capped
-  revisedAt?: string; // rebuild existing spans only; no new compaction or boundary
+  rebuildExisting?: boolean; // no new span or boundary
   spanTools?: ToolLines; // display records; no raw command/program payloads
   locations?: LocationEntry[];
   spanTurnIds?: (string | null)[];
@@ -909,7 +904,7 @@ async function buildMechanicalSummary(opts: {
   const excluded = new Set(opts.filteredTurnIds);
   const retained = retainedReadOutputs(readCatalog(opts.branchEntries, opts.cwd), opts.readRetention,
     opts.branchEntries, opts.firstKeptEntryId, fidelity);
-  const inserted = retainReadSpans(opts.revisedAt ? spans : [...spans, {
+  const inserted = retainReadSpans(opts.rebuildExisting ? spans : [...spans, {
     at: opts.now, reason: opts.reason, from: opts.spanFrom, to: opts.spanTo,
     lines: opts.spanLines, tools: opts.spanTools, turnIds: opts.spanTurnIds, readPositions: opts.spanReadPositions,
     expansionAnchors: opts.spanExpansionAnchors,
@@ -987,9 +982,8 @@ async function buildMechanicalSummary(opts: {
     ].join("\n"));
   });
 
-  const compactionCount = opts.branchEntries.filter((e) => e.type === "compaction").length + (opts.revisedAt ? 0 : 1);
   const parts: string[] = [];
-  parts.push(`## Verbatim compaction checkpoint (compaction ${compactionCount} on this branch)`);
+  parts.push("## Verbatim compaction checkpoint");
   parts.push(CHECKPOINT_EXPLANATION);
   if (opts.filteredTurnIds?.length) parts.push(FILTER_EXPLANATION);
   if (native.size) parts.push(FIDELITY_EXPLANATION);
@@ -997,8 +991,6 @@ async function buildMechanicalSummary(opts: {
     parts.push(guidance(MIXED_CONTEXT_WARNING));
     opts.notify(guidance(MIXED_CONTEXT_WARNING));
   }
-  parts.push(`- Latest: ${opts.now} (trigger: ${opts.reason}, ~${opts.tokensBefore.toLocaleString()} tokens before compaction)`);
-  if (opts.revisedAt) parts.push(`${REVISION_NOTE_PREFIX}${opts.revisedAt}. No additional history was compacted; the verbatim boundary is unchanged.`);
   parts.push(TOOL_DISPLAY_EXPLANATION);
   parts.push("- [tool error] means the result was flagged as an error; [unknown] means no safely matched result/status. Unlabelled does NOT establish exit 0 or passing tests. → exit N is a reported shell status; output: quotes/extracts selected output, not an inferred verdict. Everything shown is historical. Legacy [ok] only means not flagged as a tool error; legacy calls without status are unknown.");
   parts.push(guidance("- Custom-message stubs may quote displayed text; full text remains in the session. Stored canonical spans are unchanged; their presentation may tighten under the cap."));
@@ -1674,8 +1666,8 @@ export default function (pi: ExtensionAPI) {
           JSON.stringify(Object.entries(modes).sort()) === JSON.stringify(Object.entries(previousFidelity).sort());
         const cap = capSettings(entries, pi.getSettings());
         const renderCheckpoint = (pruned: Set<string>, modes: TurnFidelities, placements: TurnSlot[], preview: boolean, presentation?: { shortened: boolean }, expansionTargets?: ExpansionTarget[]) => buildMechanicalSummary({
-          reason: canonical.span.reason, tokensBefore: compaction.tokensBefore, branchEntries: entries,
-          now: canonical.span.at, revisedAt: new Date().toISOString(), spanLines: [], filteredTurnIds: [...pruned], fidelity: modes, slots: placements, presentation, expansionTargets,
+          reason: canonical.span.reason, branchEntries: entries,
+          now: canonical.span.at, rebuildExisting: true, spanLines: [], filteredTurnIds: [...pruned], fidelity: modes, slots: placements, presentation, expansionTargets,
           firstKeptEntryId: compaction.firstKeptEntryId,
           ...checkpointEvidence(entries, compaction.firstKeptEntryId, ctx.cwd,
             retention, canonical.readFiles, canonical.modifiedFiles, pruned),
@@ -1716,7 +1708,6 @@ export default function (pi: ExtensionAPI) {
           return { ...estimated, delta: original ? estimated.tokens - original.tokens : undefined,
             noticeDelta: original?.noticeTokens && estimated.noticeTokens ? {
               pruning: (previousExcluded.length > 0) === (pruned.size > 0) ? 0 : estimated.noticeTokens.pruning - original.noticeTokens.pruning,
-              revision: revisionId ? 0 : estimated.noticeTokens.revision - original.noticeTokens.revision,
               fidelity: Boolean(Object.keys(previousFidelity).length) === Boolean(Object.keys(modes).length) ? 0 : estimated.noticeTokens.fidelity - original.noticeTokens.fidelity,
             } : undefined };
         };
@@ -1969,7 +1960,6 @@ export default function (pi: ExtensionAPI) {
         canonicalRetained, canonicalReadFiles, canonicalModifiedFiles, excluded);
       const summary = await buildMechanicalSummary({
         reason, // pi's raw reason, passed through unchanged
-        tokensBefore: preparation.tokensBefore,
         branchEntries,
         now: nowIso,
         spanLines,

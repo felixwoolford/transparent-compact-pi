@@ -169,7 +169,7 @@ export function frameCheckpoint(messages: AgentMessage[]): AgentMessage[] {
   });
 }
 
-export interface NoticeTokens { pruning: number; revision: number; fidelity: number }
+export interface NoticeTokens { pruning: number; fidelity: number }
 export interface ContextEstimate {
   tokens: number;
   contextWindow?: number;

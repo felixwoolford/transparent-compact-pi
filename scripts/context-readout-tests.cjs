@@ -75,7 +75,7 @@ module.exports = async function (h) {
     assert(render().includes("Estimated context: unavailable") && !render().includes("\x1b[2J"));
     press(" "); await tick();
     pending[5].resolve({ ...value(8000, -2000),
-      noticeDelta: { pruning: 137, revision: 34, fidelity: 0 }, shortening: "automatic" }); await tick();
+      noticeDelta: { pruning: 137, fidelity: 34 }, shortening: "automatic" }); await tick();
     assert(render().includes("~8,000"), "a failed estimate can recover on the next mode change");
     const scaffoldingLine = plain(render()).split("\n").find((line) => line.includes("scaffolding"));
     assert(scaffoldingLine?.includes("Estimated context:") && scaffoldingLine.includes("tail · +~171 scaffolding"),
@@ -295,7 +295,7 @@ module.exports = async function (h) {
     const removed = restored.match(/([+−])~([\d,]+) scaffolding/), net = restored.match(/Net Δ ([+−])([\d,]+)/);
     assert(removed && net && removed[1] === "−", restored);
     assert(Math.abs(signedCount(net[1], net[2]) - signedCount(removed[1], removed[2]) - grossSaving) <= 1,
-      "restoring the last prune removes guidance without adding the update notice again");
+      "restoring the last prune removes its guidance");
     await press("esc");
   });
   await smallExt.commands["filter-turns"].handler("", smallCtx);

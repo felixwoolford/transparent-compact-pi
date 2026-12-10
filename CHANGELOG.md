@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0
+
+- Remove bookkeeping from the checkpoint header so unchanged spans keep a
+  stable prompt prefix across successive compactions. This improves cache reuse
+  on providers that can match a prefix within a text block.
+
 ## 0.13.6
 
 - Show estimated tokens per turn in `/filter-turns` at the selected fidelity,

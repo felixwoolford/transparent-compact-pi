@@ -352,7 +352,6 @@ async function checkpointTests(ext, SessionManager, root) {
   assert.equal((c.summary.match(/MODEL_BASE_EXACT_TEXT/g) ?? []).length, 1);
   assert(!c.summary.includes("BEFORE_MODEL_BASE"), "pre-base spans are not re-rendered");
   assert.equal((c.summary.match(/<compacted-span /g) ?? []).length, 1);
-  assert(c.summary.includes("compaction 3 on this branch"));
 
   const legacy = SessionManager.inMemory(cwd);
   const oldTail = legacy.appendMessage(user("Retained legacy tail"));
@@ -380,7 +379,7 @@ async function checkpointTests(ext, SessionManager, root) {
   const liveResult = await compact(ext, branchCtx, [common, live], liveTail);
   assert(!liveResult.summary.includes("ABANDONED_CHECKPOINT_SPAN"));
   assert(liveResult.summary.includes("LIVE_CHECKPOINT_SPAN"));
-  assert(liveResult.summary.includes("compaction 1 on this branch"));
+  assert.equal((liveResult.summary.match(/<compacted-span /g) ?? []).length, 1, "abandoned spans are not re-rendered");
 
   console.log("== Spoofed span tags and split-turn preparation remain usable ==");
   const spoofed = SessionManager.inMemory(cwd);
@@ -520,10 +519,22 @@ async function main() {
     assert(c1.summary.includes(`[Tools]: read ${require('./scripts/location-test-helpers.cjs').locationId(c1, 'src/foo.ts')}`));
     assert(!c1.details.span.lines.some((line) => line.includes("[ok]")));
     assert(!c1.summary.includes(argumentsText), "checkpoint truncates long arguments");
+    const { convertToLlm } = await jiti.import("@earendil-works/pi-coding-agent");
+    const checkpointText = () => {
+      const messages = f.manager.buildSessionContext().messages;
+      const { messages: projected } = ext.handlers.context_with_system({ messages }, ctx);
+      const checkpoint = projected.find((m) => m.customType === "transparent-compact:checkpoint");
+      return convertToLlm([checkpoint])[0].content[0].text;
+    };
+    const throughLastSpan = (text) => text.slice(0, text.lastIndexOf("</compacted-span>\n\n") + "</compacted-span>\n\n".length);
+    const firstPrefix = throughLastSpan(checkpointText());
     const next = f.manager.appendMessage(user("The next retained tail.", epoch + 2000));
     const c2 = await compact(ext, ctx, [f.kept], next, "threshold");
+    const secondText = checkpointText();
+    assert(secondText.startsWith(`${firstPrefix}<compacted-span n="2"`), "projected checkpoint keeps the prefix through span 1");
     const final = f.manager.appendMessage(user("The final retained tail.", epoch + 3000));
     const c3 = await compact(ext, ctx, [next], final, "overflow");
+    assert(checkpointText().startsWith(`${throughLastSpan(secondText)}<compacted-span n="3"`), "projected checkpoint keeps the prefix through span 2");
     assert.equal((c3.summary.match(/## Verbatim compaction checkpoint/g) ?? []).length, 1);
     assert.equal((c3.summary.match(/Post-compaction re-orientation/g) ?? []).length, 0);
     assert.equal((c3.summary.match(/\*\*Recovering hidden details\.\*\*/g) ?? []).length, 1);

@@ -17,6 +17,9 @@ extension builds a checkpoint without changing that boundary or calling a model:
 | Recent conversation | Pi keeps its normal verbatim tail. |
 | Earlier compacted spans | Re-rendered chronologically, without repeated model summarization. |
 
+The static heading keeps the text prefix stable through unchanged spans across
+compactions. New spans come before the dictionary and boundary note.
+
 New tool lines use `[Tools]:` with compact display signatures:
 
 ```text
@@ -275,10 +278,10 @@ from the real cap renderer records actual trimming/tightening; only then does th
 mention the size limit, in plain language, including whether saving asks first.
 Raw `cap warn` policy/debug labels are not shown.
 
-Notice accounting separately measures generated pruning guidance, checkpoint
-revision notices and full-fidelity guidance using counterfactual messages through
-the real estimator. Only the generated introduction before `SECTION_HEADER` and
-the generated reminder are edited in these counterfactuals; quoted historical text
+Notice accounting separately measures generated pruning and full-fidelity guidance
+using counterfactual messages through the real estimator. Only the generated
+introduction before `SECTION_HEADER` and the generated reminder are edited in
+these counterfactuals; quoted historical text
 is untouched. Costs therefore follow the actual text/estimator, with no fixed token
 allowance. Activation/removal changes are summed into one inline `+~N scaffolding`
 (or `−~N scaffolding`) indicator after the tail on the estimated-context row,
@@ -286,9 +289,9 @@ already included in the total and net delta.
 No notice breakdown or extra notice row is shown; unchanged context has no added
 scaffolding indicator. Existing notice rounding is not presented as fresh overhead
 on every checkbox.
-The first prune and first checkpoint update can therefore add noticeable one-time
-cost even when little prose is removed. The delta still includes marker replacements
-and size-limit effects; it is not a raw selected-text token count.
+The first prune can therefore add noticeable one-time cost even when little prose
+is removed. The delta still includes marker replacements and size-limit effects;
+it is not a raw selected-text token count.
 
 The estimator expands generated native slots, removes retained-read duplicates,
 and respects explicit context edits. It counts the untouched live tail (excluding

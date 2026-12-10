@@ -152,7 +152,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
       if (estimating && !estimated) return { lines: ["Estimated context: calculating tokens…", "Includes checkpoint, native turns, tail and system/tools."], color: "muted" };
       if (!estimated) return { lines: ["Estimated context: unavailable", estimateError], color: "warning" };
       const { tokens, contextWindow, reserve, headroom, delta, tailTokens, noticeDelta, shortening } = estimated;
-      const overhead = noticeDelta ? noticeDelta.pruning + noticeDelta.revision + noticeDelta.fidelity : 0;
+      const overhead = noticeDelta ? noticeDelta.pruning + noticeDelta.fidelity : 0;
       const scaffolding = (format: (n: number) => string) => overhead
         ? ` · ${overhead < 0 ? "−" : "+"}~${format(Math.abs(overhead))} scaffolding` : "";
       const longTotal = `Estimated context: ~${tokens.toLocaleString()}${contextWindow ? ` / ${contextWindow.toLocaleString()}` : ""} tokens` +
