@@ -21,7 +21,11 @@ module.exports = async function ({ jiti, piRoot }) {
     { id: "preflag", label: "[User]: A pre-flagged aside", selected: true, lines: ["[User]: A pre-flagged aside"] },
     { id: "pending", label: "[User]: An aside still in the recent tail", selected: true, deferred: true, lines: [] },
     { id: "locked", label: "[User]: Recent conversation", unavailable: "in retained recent tail", lines: [] },
-    ...Array.from({ length: 20 }, (_, i) => ({ id: `history-${i}`, label: `[User]: Historical task ${i}`, lines: [`[User]: Historical task ${i}`] })),
+    ...Array.from({ length: 20 }, (_, i) => {
+      const label = `[User]: Historical task ${i}`;
+      // Put the first two rows immediately on either side of the compact-format cutoff.
+      return { id: `history-${i}`, label, lines: [i < 2 ? label.padEnd((9999 + i) * 4 - 1, "x") : label] };
+    }),
   ];
   const original = JSON.stringify(turns);
   const tui = { terminal: { rows: 26 }, requestRender() {} };
@@ -52,6 +56,15 @@ module.exports = async function ({ jiti, piRoot }) {
     const focus = selection.filter((line) => line.includes(dark.getBgAnsi("selectedBg")));
     assert.equal(focus.length, 1, "one clearly highlighted focused row");
     assert(plain(focus[0]).includes("Keep this task"));
+    const pruned = selection.find((line) => plain(line).includes("An earlier filtered turn"));
+    assert(pruned.split(dark.getFgAnsi("dim")).some((part) => part.trimStart().startsWith("~")),
+      "a pruned turn dims its PROSE estimate");
+    const exact = selectedText.split("\n").find((line) => line.includes("Historical task 0"));
+    const compact = selectedText.split("\n").find((line) => line.includes("Historical task 1"));
+    assert(exact.includes("~9999  Historical task 0") && compact.includes("~10k  Historical task 1"),
+      "the count switches to k at 10,000 tokens and leaves two spaces before the prompt");
+    assert.equal(exact.indexOf("Historical task 0"), compact.indexOf("Historical task 1"),
+      "abbreviating tokens does not move the turn label");
     assert(!selection.slice(rowsStart + 1, instructionsStart).some((line) => plain(line).includes("Review changes")), "instructions live outside the selectable list");
 
     for (const rows of [10, 18, 32]) for (const width of [1, 8, 24, 42, 80, 120]) {

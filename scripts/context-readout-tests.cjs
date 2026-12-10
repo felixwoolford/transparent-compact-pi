@@ -10,7 +10,7 @@ const theme = { fg: (color, s) => color === "error" ? `\x1b[31m${s}\x1b[39m` : s
 module.exports = async function (h) {
   const { jiti, factory, load, SessionManager, root, makeContext, user, assistant, text, toolCall } = h;
   const { pickFilteredTurns, FILTER_EXPLANATION, FILTER_MARKER } = await jiti.import(path.resolve(__dirname, "../extensions/lib/turn-filter.ts"));
-  const { messageTokens, contextReserve, checkpointContextMessages, retainedTailMessages } = await jiti.import(path.resolve(__dirname, "../extensions/lib/turn-context.ts"));
+  const { messageTokens, contextReserve, checkpointContextMessages, retainedTailMessages, fidelityMessages } = await jiti.import(path.resolve(__dirname, "../extensions/lib/turn-context.ts"));
   const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
   const { sessionEntryToContextMessages } = await jiti.import("@earendil-works/pi-coding-agent");
   console.log("== Live context readout: asynchronous updates, stale-result suppression, failures, resize and lifecycle ==");
@@ -155,15 +155,35 @@ module.exports = async function (h) {
   };
   const baseline = actualTokens();
   const measuredTail = messageTokens(retainedTailMessages(manager.getBranch(), tail));
-  let fullSize, fullDelta;
+  const earlyRow = (screen) => screen.split("\n").find((line) => line.includes("EARLY_USER"));
+  const earlyTokens = (screen) => {
+    const match = earlyRow(screen).match(/~(\d+)(k)? /);
+    assert(match, screen);
+    return Number(match[1]) * (match[2] ? 1000 : 1);
+  };
+  const nativeTokens = (mode) => {
+    const tokens = messageTokens(fidelityMessages(manager.getBranch(), { [first]: mode }, tail).get(first));
+    return tokens < 10_000 ? tokens : Math.round(tokens / 1000) * 1000;
+  };
+  let fullSize, fullDelta, proseTokens;
   const before = JSON.stringify(manager.getBranch()), noticeCount = notices.length;
   ctx.ui.custom = ui(async ({ render, press }) => {
     await tick(); assert.equal(tokenCount(render()), baseline, "unchanged selection uses the actual saved checkpoint, not a hypothetical rebuild");
     assert(render().includes(`incl. ~${measuredTail.toLocaleString()} tail`), "the actual tail is measured, not a hard-coded retention target");
-    const pruned = tokenCount(await press(" ")); assert(pruned > 0, "independently retained reads still contribute after pruning");
-    assert.equal(tokenCount(await press(" ")), baseline);
-    const tools = tokenCount(await press("f"));
-    fullSize = tokenCount(await press("f")); assert(fullSize > tools, "recorded thinking contributes to FULL but not PROSE+TOOLS");
+    proseTokens = earlyTokens(render());
+    assert(proseTokens >= Math.ceil("READ_OUTPUT ".length * 1200 / 4), "PROSE includes the selected inline read");
+    const prunedScreen = await press(" ");
+    assert(tokenCount(prunedScreen) > 0, "independently retained reads still contribute after pruning");
+    assert.equal(earlyTokens(prunedScreen), proseTokens, "pruned turns show the cost of restoring PROSE");
+    const restored = await press(" ");
+    assert.equal(tokenCount(restored), baseline);
+    assert.equal(earlyTokens(restored), proseTokens);
+    const toolsScreen = await press("f");
+    assert.equal(earlyTokens(toolsScreen), nativeTokens("tools"));
+    const fullScreen = await press("f");
+    assert.equal(earlyTokens(fullScreen), nativeTokens("full"));
+    fullSize = tokenCount(fullScreen);
+    assert(fullSize > tokenCount(toolsScreen), "recorded thinking contributes to FULL but not PROSE+TOOLS");
     fullDelta = fullSize - baseline;
     assert(render().includes(`Δ +${fullDelta.toLocaleString()}`));
     assert(render().includes(`free ${(500000 - fullSize - contextReserve(ctx)).toLocaleString()}`));
@@ -184,7 +204,10 @@ module.exports = async function (h) {
   let cappedSize;
   ctx.ui.custom = ui(async ({ render, press }) => {
     await tick(); assert.equal(tokenCount(render()), fullSize);
-    await press(" "); await press(" ");
+    assert.equal(earlyTokens(render()), nativeTokens("full"));
+    assert.equal(earlyTokens(await press(" ")), proseTokens, "pruning a native turn shows the PROSE cost, not the native cost");
+    await press(" ");
+    assert.equal(earlyTokens(render()), proseTokens, "restoring PROSE from a saved native turn counts its inline reads again");
     cappedSize = tokenCount(render()); assert(cappedSize < baseline, "the estimate applies the prose cap rather than summing uncapped turn sizes");
     assert(render().includes("Size limit shortened this preview; saving asks for confirmation."));
     assert(!render().includes("cap warn"));

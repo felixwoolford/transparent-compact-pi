@@ -22,24 +22,33 @@ The extension is particularly suited to capable local models with reasonably lar
 pi install npm:@foliox/transparent-compact-pi
 ```
 
-Alternatively, install from GitHub or a local checkout:
+Alternatively, install from GitHub:
 
 ```bash
 pi install git:github.com/felixwoolford/transparent-compact-pi
+```
+
+or a local checkout
+
+```bash
 pi install /absolute/path/to/transparent-compact
 ```
 
-Once loaded, the extension uses verbatim mechanical compaction by default. Pi's automatic compaction triggering continues to work, using the extension's configured method; to compact manually, enter:
+## Use
+
+Once loaded, the extension uses verbatim mechanical compaction by default, with Pi's automatic threshold compaction triggering, or manually by entering:
 
 ```text
 /compact
 ```
 
-No additional setup is required. The agent can recover missing details from session history as needed.
+No additional setup is required. The agent can autonomously recover missing details from session history as needed.
 
-## Filter turns
+I find that compaction with this method is so fast and disrupts the agent's behaviour so little that it is beneficial to use manual compaction much more aggressively than with the default model summary -- whenever there is a natural break in the task rather than when the context is reaching the window limit. This keeps the agent's context lean and focussed on the current task. I recommend experimenting to find what compaction strategies best suit your work style.
 
-Use these commands while the agent is idle:
+## Advanced/Optional: manually filter turns
+
+The primary operation of compaction is handled through the simple operations described above. But if you wish to manually filter your context for fine control, use these commands while the agent is idle:
 
 ```text
 /filter-turns       # edit an existing checkpoint
@@ -58,14 +67,18 @@ Each selection covers a user message and all following activity up to the next u
 | **FULL** `[■]` | All recorded content, including thinking and images |
 | **LOCKED** `[-]` | Not available for editing |
 
+
 Navigate with **↑/↓**; use **←/→** to collapse or expand details. Press **Space** to prune a turn or restore it to PROSE, or **f** to cycle through all four modes. Press **Enter** to review changes, then **Enter** again to save; **Esc** goes back or cancels. The editor shows an estimated context size as you choose.
+
+There are indicators showing how many tokens each turn costs under the usual **PROSE** view; how large the current compacted checkpoint is, and how much any filtering saves or costs.
 
 You can restore filtered turns later. Choices persist in the current session branch through later verbatim compactions and reloads. Turns overlapping Pi's retained recent history are locked until they can be filtered as a whole.
 
 PROSE+TOOLS and FULL can use substantial context. FULL includes only what was recorded; provider and model limitations can still affect thinking and images.
 
 ### Manual context editing and caching
-Manual context edits typically reduce prompt-cache reuse for the next model request, so frequent edits of the retained reads or turn filters are discouraged, and the best time to adjust them is just after compaction, before the next request.
+
+Like compaction, manual context edits will reduce prompt-cache reuse for the next model request, so frequent edits of the retained reads or turn filters are discouraged, and the best time to adjust them is just after compaction, before the next request.
 
 The extension never automatically modifies the context outside of Pi's usual compaction trigger. The user is expected to control the filtering system, or simply ignore it when not needed.
 Treat filtering/pruning/read-retention as useful tools when the situation calls for them, not necessary to the use of the compaction system.
@@ -83,13 +96,12 @@ Use `/filter-turns` to keep or restore a flagged turn. Manually restored turns s
 
 `/fl` sends a normal conversation turn, not an isolated aside.
 
-## Retain reads
+## Advanced/Optional: Retain reads
 
 Use `/retain-reads` while the agent is idle to keep selected text-read outputs verbatim in the checkpoint. Each file can be **OFF**, **FIRST**, or **LATEST**. In the picker, controls are as in the turn-filtering picker.
 
-Consecutive partial reads of the same file with connected ranges form one selectable read episode. Another tool operation, a restarted range, or a new user turn starts a new episode. The picker shows full or partial coverage and flags reads from filtered turns. Retention survives turn filtering; 
-
-Retained outputs are historical snapshots of the read tool output, not current file contents. 
+Retention survives turn filtering. Retained outputs are historical snapshots of the read tool output, not current file contents. 
+The intended purpose of this is for fairly static documents like a spec or set of constraints that make sense to sit in a certain point of the context (likely near the start) and shouldn't be lost. Basically like extensions of the `AGENTS.md`. In many cases, for example for frequently updated files, it may be more suitable to simply instruct the agent to re-read as needed. Use it as you see fit though. I would be interested to hear about how people incorporate this feature into their workflows.
 
 ### Automatic read retention
 
@@ -202,7 +214,7 @@ This exports the saved text, including confirmed filtering and read-retention ed
 ### Tests and benchmarks
 I have done two studies using this compaction method:
  - [A report on a set of benchmarks (arXiv)](https://arxiv.org/abs/2610.20116)
- - [A case study on how compaction affects task continuity across compaction events (arXiv, submitted to JAAMAS)](https://arxiv.org/abs/2611.38421)
+ - [A case study on how compaction affects task continuity across compaction events (arXiv)](https://arxiv.org/abs/2611.38421)
 
 I recently noticed that someone else ran a benchmark independently and [transparent-compact-pi came out on top (scrugo.com).](https://scrugo.com/reviews/memory-management-for-local-qwen-27b-pi-blackhole-pi-vcc-pi-protokoll-billion-context-or-transparent)
 

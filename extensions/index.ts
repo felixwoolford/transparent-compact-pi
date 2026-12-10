@@ -717,8 +717,10 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
   const tailOwners = new Set(entries.slice(cut).filter((entry) => entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary")
     .map((entry) => owners.get(entry.id)));
   const lines = new Map<string, string[]>();
+  // The picker previews what PROSE would restore, including selected reads
+  // currently supplied by native turns or marked as belonging to pruned turns.
   const inline = retainReadSpans(spans, retained.filter((read) =>
-    entries.findIndex((entry) => entry.id === read.entryId) < cut && !fidelity[read.owner ?? ""]), excluded);
+    entries.findIndex((entry) => entry.id === read.entryId) < cut), new Set());
   for (const span of inline.spans) span.lines.forEach((line, index) => {
     const owner = span.turnIds?.[index];
     if (owner) { const group = lines.get(owner) ?? []; group.push(line); lines.set(owner, group); }
@@ -732,7 +734,8 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
     return { id: entry.id, fidelity: fidelity[entry.id], fidelityInfo: (mode) => {
       if (!cache.has(mode)) {
         const messages = fidelityMessages(entries, { [entry.id]: mode }, firstKeptEntryId).get(entry.id)!;
-        cache.set(mode, { tokens: messageTokens(messages), lines: previewMessages(messages) });
+        let preview: string[] | undefined;
+        cache.set(mode, { tokens: messageTokens(messages), get lines() { return preview ??= previewMessages(messages); } });
       }
       return cache.get(mode)!;
     }, label: content[0] ?? `[User]: ${entry.type === "message" ? textOf((entry.message as any).content).text : ""}`,

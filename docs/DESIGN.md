@@ -255,6 +255,12 @@ include native expansions and are checked separately.
 
 ### Live context size preview
 
+The selection list shows approximate input tokens for each kept, editable turn
+at its selected fidelity. PROSE counts the turn's compacted text (including
+selected inline reads) before the size cap and without shared checkpoint framing.
+PROSE+TOOLS and FULL count their native messages. PRUNED dims the estimate for
+restoring PROSE; separately retained reads can still contribute to the overall total.
+
 Selection and review share a live whole-context estimate: input tokens/context
 window, percentage, net delta from saved input, and headroom after the same output
 and framing reserve used by the context guard. The total explicitly includes the

@@ -94,6 +94,8 @@ export interface FilterTurn {
 }
 
 const displayText = (text: string) => stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+const TOKEN_WIDTH = 5;
+const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 0 });
 
 /** Tree-like whole-turn selection followed by a scrollable, complete preview.
  * Subentries are inspection-only: space always toggles their owning user turn.
@@ -105,6 +107,18 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
     const fidelity: TurnFidelities = Object.fromEntries(turns.filter((turn) => turn.fidelity && !selected.has(turn.id)).map((turn) => [turn.id, turn.fidelity!]));
     const originalMode = (turn: FilterTurn): TurnMode => turn.filtered ? "pruned" : turn.fidelity ?? "prose";
     const modeOf = (turn: FilterTurn): TurnMode => selected.has(turn.id) ? "pruned" : fidelity[turn.id] ?? "prose";
+    // PROSE shares a checkpoint message, so count its text (including line breaks)
+    // without adding message framing per turn. The whole-context estimate applies the cap.
+    const proseTokens = new Map(turns.map((turn) => [turn.id,
+      Math.ceil(turn.lines.reduce((chars, line) => chars + line.length + 1, 0) / 4)]));
+    const tokenLabel = (turn: FilterTurn, mode: TurnMode): string => {
+      if (turn.unavailable || turn.deferred) return "";
+      let tokens: number | undefined;
+      try { tokens = mode === "tools" || mode === "full" ? turn.fidelityInfo?.(mode).tokens : proseTokens.get(turn.id); }
+      catch { return ""; } // An invalid saved native group must remain editable.
+      if (!tokens) return "";
+      return `~${tokens < 10_000 ? tokens : compactTokens.format(tokens).toLowerCase()}`;
+    };
     const setMode = (turn: FilterTurn, mode: TurnMode) => {
       if (mode === "pruned") selected.add(turn.id); else selected.delete(turn.id);
       if (mode === "tools" || mode === "full") fidelity[turn.id] = mode; else delete fidelity[turn.id];
@@ -233,7 +247,8 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         const out = [rule(theme.fg("accent", theme.bold(title)), "top")];
         if (roomy) out.push(line(theme.fg("muted", review
           ? "PROSE is size-capped. PROSE+TOOLS/FULL are never silently shortened."
-          : "Choose each whole turn's context mode. Nothing changes until you confirm.")));
+          : innerWidth >= 60 ? "Est. tokens (pre-cap); dimmed = PROSE if restored."
+            : "Choose each whole turn's context mode.")));
         if (roomy) out.push(line(review ? theme.fg("accent", changeSummary())
           : theme.fg("warning", "[X] Pruned") + theme.fg("muted", "  [ ] Prose  ") + theme.fg("accent", "[○] Prose+tools  [■] Full") +
             theme.fg("dim", "  [-] Locked")));
@@ -268,10 +283,13 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
             let row: string;
             if (child) row = pointer + theme.fg("dim", "    └ ") + theme.fg(focused ? "text" : "muted", content);
             else {
-              const checkbox = `[${turn.unavailable ? "-" : MODE_SYMBOLS[modeOf(turn)]}]`;
+              const mode = modeOf(turn);
+              const checkbox = `[${turn.unavailable ? "-" : MODE_SYMBOLS[mode]}]`;
+              const tokens = innerWidth >= 60 ? tokenLabel(turn, mode) : "";
               row = pointer + theme.fg("dim", `${expanded.has(turn.id) ? "▾" : "▸"} `) + theme.fg(state.color, checkbox) + " " +
                 (innerWidth >= 24 ? theme.fg("dim", `${String(number).padStart(String(turns.length).length)}  `) : "") +
-                (innerWidth >= 60 ? theme.fg(state.color, state.label.toUpperCase().padEnd(13)) : "") +
+                (innerWidth >= 60 ? theme.fg(state.color, state.label.toUpperCase().padEnd(13)) +
+                  theme.fg(mode === "pruned" ? "dim" : "muted", `${tokens.padStart(TOKEN_WIDTH)}  `) : "") +
                 theme.fg(turn.unavailable ? "dim" : "text", content);
             }
             out.push(line(row, focused));

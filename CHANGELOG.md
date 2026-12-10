@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.6
+
+- Show estimated tokens per turn in `/filter-turns` at the selected fidelity,
+  with a dimmed PROSE estimate for pruned turns.
+
 ## 0.13.4
 
 - Newly compacted checkpoints quote up to 160 characters from displayed custom
