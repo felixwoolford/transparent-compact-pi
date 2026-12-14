@@ -14,7 +14,7 @@ This extension is aimed at addressing two main issues that other compaction tech
 
 The verbatim compaction system plays particularly nicely with manual pruning of the context. This allows you to decide which parts of the session remain important to the current work, without having to commit to a particular branching point with /tree or decide at the time of the prompt with something like claude's /btw.
 
-The extension is particularly suited to capable local models with reasonably large context windows (over 128k tokens), such as Qwen 3.8 27B running on llama.cpp with an RTX 5090, but it is also effective with frontier models and larger context windows.
+The extension is particularly suited to capable local models with reasonably large context windows (over 128k tokens), such as Qwen 3.8 27B running on llama.cpp with an RTX 5090, but it is also effective with frontier models and larger context windows. I actively use it with Qwen3.8-27B and Qwen4-35B-3A, and GPT-6.x Sol, Astra, and Terra; and develop it with all of these models in mind.
 
 ## Install
 
