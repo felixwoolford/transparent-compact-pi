@@ -5,6 +5,7 @@
 - Rename the default `/filter-turns` mode to **PROSE + SIG**. Add **PROSE ONLY**
   for user and assistant text without tool signatures, and **USER ONLY** for
   just the user's input.
+- Made **PROSE ONLY** a third main choice in the filter-turns menu
 
 ## 0.14.1
 
