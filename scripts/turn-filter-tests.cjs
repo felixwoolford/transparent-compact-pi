@@ -201,6 +201,67 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.deepEqual([...summaryPreparation.fileOps.read].sort(), ["NEW_SUMMARY_READ.ts", "kept.ts"]);
   assert.equal(summaryPreparation.fileOps.edited.size, 0);
 
+  console.log("== FULL PROSE: selective eligibility, protected text, context budget and inherited revisions ==");
+  const proseManager = SessionManager.inMemory(cwd), proseExt = load(factory, { current: proseManager });
+  const proseCtx = { ...ctx, sessionManager: proseManager, model: { ...ctx.model, contextWindow: 100000 },
+    ui: { notify: (...args) => notices.push(args) } };
+  proseManager.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 256, maxAssistantProseChars: 320, capMode: "off" });
+  const userLong = "LONG_USER_PROSE " + "u".repeat(1500) + " USER_END";
+  const assistantLong = "LONG_ASSISTANT_PROSE " + "a".repeat(1700) + " ASSISTANT_END";
+  const longUser = proseManager.appendMessage(user(userLong));
+  const assistantOnly = proseManager.appendMessage(user("ASSISTANT_ONLY_TRUNCATION"));
+  const longAssistant = proseManager.appendMessage(assistant([text(assistantLong), toolCall("bash", { command: "printf compact-stub" }, "prose-bash")], "toolUse"));
+  const proseResult = proseManager.appendMessage({ role: "toolResult", toolCallId: "prose-bash", toolName: "bash",
+    content: [text("FULL_TOOL_OUTPUT is not prose")], isError: false, timestamp: 0 });
+  const short = proseManager.appendMessage(user("SHORT_UNMARKED_TURN"));
+  const proseTail = proseManager.appendMessage(user("NEW_PROSE_TAIL"));
+  const saveProseCheckpoint = async (ids, kept) => {
+    const { compaction: c } = await prepare(proseExt, proseCtx, proseManager, ids, kept);
+    return proseManager.appendCompaction(c.summary, kept, c.tokensBefore, c.details, true);
+  };
+  const baselineProse = await saveProseCheckpoint([longUser, assistantOnly, longAssistant, proseResult, short], proseTail);
+  const proseSummary = (extension = proseExt, session = proseManager) => {
+    const messages = session.buildSessionContext().messages;
+    return extension.handlers.context_with_system({ messages }, { ...proseCtx, sessionManager: session }).messages.find(isCheckpoint).content;
+  };
+  assert(!proseSummary().includes("USER_END") && !proseSummary().includes("ASSISTANT_END"));
+  await edit([(screen) => {
+    assert(screen.split("\n").some((line) => line.includes("* LONG_USER_PROSE")));
+    assert(screen.split("\n").some((line) => line.includes("* ASSISTANT_ONLY_TRUNCATION")));
+    assert(!screen.includes("* SHORT_UNMARKED_TURN") && !screen.includes("* NEW_PROSE_TAIL"));
+    assert(screen.includes("* Truncated prose"), "the star has an explanation outside the turns");
+  }, "down", "down", "f", (screen) => {
+    assert(screen.split("\n").some((line) => line.includes("PROSE+TOOLS") && line.includes("SHORT_UNMARKED_TURN")));
+  }, "esc"], proseCtx, proseExt);
+  assert.equal(proseManager.getLeafId(), baselineProse);
+  await edit(["f", "enter", "enter"], { ...proseCtx, model: { ...proseCtx.model, contextWindow: 4200, maxTokens: 1 } }, proseExt);
+  assert.equal(proseManager.getLeafId(), baselineProse, "restoring prose that cannot fit must not save a revision");
+  assert(notices.at(-1)[0].includes("Protected turn context needs"));
+  await edit(["f", "down", "f", "enter", "enter"], proseCtx, proseExt);
+  const protectedRevision = proseManager.getBranch().at(-1);
+  assert.deepEqual(protectedRevision.data.fullProseTurnIds, [longUser, assistantOnly]);
+  assert(!protectedRevision.data.fidelity && !protectedRevision.data.slots, "restored prose is not native replay");
+  assert(proseSummary().includes(userLong) && proseSummary().includes(assistantLong));
+  assert(proseSummary().includes('bash "printf compact-stub"') && !proseSummary().includes("FULL_TOOL_OUTPUT"));
+  const proseSessionFile = path.join(root, "full-prose-session.jsonl");
+  saveSession(proseManager, proseSessionFile);
+  const reopenedProse = SessionManager.open(proseSessionFile);
+  assert(proseSummary(load(factory, { current: reopenedProse }), reopenedProse).includes(assistantLong));
+
+  proseManager.appendCustomEntry("transparent-compact:cap-compaction", { mode: "on", budget: { unit: "chars", value: 700 } });
+  const laterProseTail = proseManager.appendMessage(user("LATER_PROSE_TAIL"));
+  const cappedProse = await saveProseCheckpoint([proseTail], laterProseTail);
+  assert.deepEqual(proseManager.getEntry(cappedProse).details.fullProseTurnIds, [longUser, assistantOnly]);
+  assert(proseSummary().includes(userLong) && proseSummary().includes(assistantLong), "the overall cap cannot shorten restored prose");
+  assert(!proseSummary().includes("SHORT_UNMARKED_TURN"), "the overall cap still trims ordinary turns");
+  await edit(["enter", "enter"], proseCtx, proseExt);
+  assert.equal(proseManager.getLeafId(), cappedProse, "reopening retained FULL PROSE does not write a revision");
+  await edit([" ", " ", "enter", "enter"], proseCtx, proseExt);
+  assert.deepEqual(proseManager.getBranch().at(-1).data.fullProseTurnIds, [assistantOnly]);
+  assert(!proseSummary().includes("USER_END") && proseSummary().includes(assistantLong));
+  proseManager.branch(baselineProse);
+  assert(!proseSummary().includes("USER_END") && !proseSummary().includes("ASSISTANT_END"), "rewinding leaves the original truncated checkpoint intact");
+
   console.log("== Pre-flags: idle submission, pending cancellation, automatic application and keep overrides ==");
   const asideManager = SessionManager.inMemory(cwd), asideRef = { current: asideManager };
   const asideExt = load(factory, asideRef);

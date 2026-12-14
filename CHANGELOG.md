@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.1
+
+- Cap exceptionally large user prompts at 4,000 characters and assistant prose at 8,000   
+  characters per message in verbatim checkpoints. These are intended to capture only extreme
+  outliers to prevent large copy-pasted inputs or essay-like outputs from ruining a session.  
+  Configure the limits independently in `/compact-settings`; set either to `0` to disable it.
+  Full text stays in session history.
+- In `/filter-turns`, `*` marks turns with truncated prose. On those turns, choose
+  **FULL PROSE** to restore the text and protect it from the checkpoint size cap
+  while keeping tools as compact signatures.
+
 ## 0.14.0
 
 - Remove bookkeeping from the checkpoint header so unchanged spans keep a

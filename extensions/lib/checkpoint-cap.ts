@@ -2,6 +2,11 @@
  * model calls, or session mutation. Canonical span lines/records are never edited.
  */
 export const TOOL_PREFIX = "[Tools]: ";
+const USER_PREFIX = "[User]: ";
+const ASSISTANT_PREFIX = "[Assistant]: ";
+const USER_PROMPT_MARKER = "… (very large user prompt truncated)";
+const ASSISTANT_PROSE_MARKER = "… (very large assistant message truncated)";
+export const isProseLine = (line: string): boolean => line.startsWith(USER_PREFIX) || line.startsWith(ASSISTANT_PREFIX);
 export const FILTER_MARKER = "[Turn manually filtered]";
 import { NORMAL_PREVIEW_CHARS, headPrefix, commandPreview } from "./tool-stubs/display.mjs";
 export { NORMAL_PREVIEW_CHARS, commandPreview };
@@ -69,6 +74,21 @@ function toolRecords(span: SpanContent): Map<number, ToolLine> {
   return records;
 }
 
+/** Limit each message's prose before measuring the total checkpoint budget.
+ * Keep row indices and canonical spans unchanged.
+ */
+export function limitProseLines(span: SpanContent, maxUserPromptChars: number, maxAssistantProseChars: number): string[] {
+  if (maxUserPromptChars === 0 && maxAssistantProseChars === 0) return span.lines;
+  return span.lines.map((line, index) => {
+    if (span.protectedLines?.includes(index)) return line;
+    if (maxUserPromptChars > 0 && line.length > USER_PREFIX.length + maxUserPromptChars && line.startsWith(USER_PREFIX))
+      return headPrefix(line, USER_PREFIX.length + maxUserPromptChars) + USER_PROMPT_MARKER;
+    if (maxAssistantProseChars > 0 && line.length > ASSISTANT_PREFIX.length + maxAssistantProseChars && line.startsWith(ASSISTANT_PREFIX))
+      return headPrefix(line, ASSISTANT_PREFIX.length + maxAssistantProseChars) + ASSISTANT_PROSE_MARKER;
+    return line;
+  });
+}
+
 interface Row {
   index: number;
   protected: boolean;
@@ -86,20 +106,22 @@ interface Row {
  * Every rung walks oldest first, across all spans (not just the new one).
  */
 export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (ids: string[]) => number = () => 0,
-  guidance: (text: string) => string = (text) => text, observe?: CapRowObserver): CappedSpans {
+  guidance: (text: string) => string = (text) => text, observe?: CapRowObserver,
+  // Optional per-message presentation, co-indexed with the canonical spans.
+  displayLines = spans.map((span) => span.lines)): CappedSpans {
   const tightened = spans.map(() => false), trimmed = spans.map(() => false);
   const records = spans.map(toolRecords);
   const references = (calls: ToolStub[]) => [...new Set(calls.flatMap((call) => call.locations ?? []))];
   const initialIds = references(records.flatMap((map) => [...map.values()].flatMap((record) => record.calls)));
-  let size = spans.reduce((n, span) => n + span.lines.reduce((s, line) => s + line.length + 1, 0), 0) + extraChars(initialIds);
+  let size = displayLines.reduce((n, lines) => n + lines.reduce((s, line) => s + line.length + 1, 0), 0) + extraChars(initialIds);
   if (size <= budget) {
-    if (observe) spans.forEach((span, n) => span.lines.forEach((text, index) => observe(n, index, text,
+    if (observe) displayLines.forEach((lines, n) => lines.forEach((text, index) => observe(n, index, text,
       records[n].get(index)?.calls.map((call, index) => ({ index, text: renderToolStub(call) })))));
-    return { lines: spans.map((s) => s.lines.slice()), tightened, trimmed, locationIds: initialIds };
+    return { lines: displayLines.map((lines) => lines.slice()), tightened, trimmed, locationIds: initialIds };
   }
   const states = spans.map((span, spanIndex) => {
     const ownRecords = records[spanIndex];
-    return span.lines.map((text, index): Row => {
+    return displayLines[spanIndex].map((text, index): Row => {
       const record = ownRecords.get(index);
       return { index, protected: span.protectedLines?.includes(index) ?? false, text, calls: record?.calls.slice(), mergeable: record?.mergeable ?? false,
         preview: NORMAL_PREVIEW_CHARS, prefix: record?.prefix ?? TOOL_PREFIX, foldPrefix: false, tightened: false };
@@ -171,9 +193,11 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
       if (size <= budget) break;
       const line = row.text;
       if (row.protected || !line.startsWith("[User]:") || line.length <= 120) continue;
-      let end = 120;
-      if (/[\uD800-\uDBFF]/.test(line[end - 1])) end--;
-      const stub = `${line.slice(0, end)}${guidance(`…[truncated +${line.length - end} chars — use context_expand to expand, or context_lookup to ask a question]`)}`;
+      const original = spans[span].lines[row.index];
+      // Shorten only the actual prompt prefix, not the per-prompt marker.
+      const visiblePrefix = original === line ? line.length : line.length - USER_PROMPT_MARKER.length;
+      const head = headPrefix(original, Math.min(120, visiblePrefix));
+      const stub = `${head}${guidance(`…[truncated +${original.length - head.length} chars — use context_expand to expand, or context_lookup to ask a question]`)}`;
       if (stub.length >= line.length) continue;
       row.text = stub;
       trimmed[span] = true;

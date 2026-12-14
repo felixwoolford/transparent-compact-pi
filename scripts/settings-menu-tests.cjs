@@ -50,7 +50,8 @@ module.exports = async function settingsMenuTests(h) {
     scopedModels: [{ model: { provider: "provider", id: "model", name: "Lookup test model" } }],
     modelRegistry: { getAvailable: () => assert.fail("scoped lookup selection must not enumerate unscoped models") } };
   const actions = [" ", "down", " ", "down", " ", { value: "12.5%" }, "enter", "down", " ",
-    { value: "provider/model" }, "enter", "down", " ", { value: "0" }, "enter",
+    { value: "-1" }, "enter", (screen) => assert(screen.includes("Invalid value")), { value: "0" }, "enter", "down", " ",
+    { value: "16000" }, "enter", "down", " ", { value: "provider/model" }, "enter", "down", " ", { value: "0" }, "enter",
     (screen) => assert(screen.includes("Invalid value")), { value: "5" }, "enter", "down", " ", { value: "0" }, "enter",
     "down", " ", "enter", (screen) => assert(screen.includes("2/2 Review") && screen.includes("Apply to this session")), "down", "enter"];
   const chosen = await pickSettings({ ...pickerContext, ui: { custom: interact(actions, ({ component, render, tui }) => {
@@ -66,7 +67,12 @@ module.exports = async function settingsMenuTests(h) {
   }) } }, state, false);
   assert.equal(chosen.scope, "project");
   assert.deepEqual(chosen.changes, { compactionMethod: "summary", capMode: "on", capBudget: { unit: "percent", value: 12.5 },
-    lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
+    maxUserPromptChars: 0, maxAssistantProseChars: 16000, lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
+  for (const [key, defaultValue] of [["maxUserPromptChars", 4000], ["maxAssistantProseChars", 8000]]) {
+    assert.equal(config.preferenceState({ transparentCompact: { [key]: 6000 } }, [], {}).values[key], 6000);
+    for (const invalid of [-1, 1.5, "0", Infinity])
+      assert.equal(config.preferenceState({ transparentCompact: { [key]: invalid } }, [], {}).values[key], defaultValue);
+  }
   assert.equal(JSON.stringify(state), original, "draft never mutates the initial state");
   assert.equal(await pickSettings({ ui: { custom: interact([" ", "enter", "esc", "esc"]) } }, state, false), undefined);
   assert.equal(await pickSettings({ ui: { custom: interact(["down", "down", " ", { value: "bad" }, "esc", "esc"]) } }, state, false), undefined);

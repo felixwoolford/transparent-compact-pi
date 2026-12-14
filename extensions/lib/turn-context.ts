@@ -6,12 +6,12 @@ import type { TurnSpan } from "./turn-filter.js";
 import { remapExpansionAnchors } from "./context-expansion.js";
 
 export type Fidelity = "tools" | "full";
-export type TurnMode = "pruned" | "prose" | Fidelity;
+export type TurnMode = "pruned" | "prose" | "full-prose" | Fidelity;
 export type TurnFidelities = Record<string, Fidelity>;
-export interface TurnSelection { pruned: string[]; fidelity: TurnFidelities }
+export interface TurnSelection { pruned: string[]; fidelity: TurnFidelities; fullProse?: string[] }
 export interface TurnSlot { turnId: string; mode: Fidelity; offset: number; marker: string }
-export const MODE_LABELS: Record<TurnMode, string> = { pruned: "PRUNED", prose: "PROSE", tools: "PROSE+TOOLS", full: "FULL" };
-export const MODE_SYMBOLS: Record<TurnMode, string> = { pruned: "X", prose: " ", tools: "○", full: "■" };
+export const MODE_LABELS: Record<TurnMode, string> = { pruned: "PRUNED", prose: "PROSE", "full-prose": "FULL PROSE", tools: "PROSE+TOOLS", full: "FULL" };
+export const MODE_SYMBOLS: Record<TurnMode, string> = { pruned: "X", prose: " ", "full-prose": "+", tools: "○", full: "■" };
 export const FIDELITY_EXPLANATION = "Selected PROSE+TOOLS/FULL turns are inserted as original context messages at their labelled positions, replacing their compacted copies. PROSE+TOOLS replaces recorded thinking blocks with [Thinking omitted]; FULL retains all recorded thinking. They are not shortened by the prose cap. Provider/model compatibility transformations still apply. Historical content and thinking are not verification of current facts.";
 export const RECOVERY_HISTORY_NOTE = "Compaction hides earlier details from your current view. The original conversation history, including recorded tool outputs and your reasoning, is preserved in the session and can be retrieved.";
 export const CHECKPOINT_EXPLANATION = `**Compacted conversation follows.** The earlier part of this conversation has been compacted into the checkpoint below. This is not the full transcript. ${RECOVERY_HISTORY_NOTE}`;
@@ -193,12 +193,16 @@ export const messageTokens = (messages: AgentMessage[]) => messages.reduce((sum,
 /** Estimates, not a provider tokenizer. Keep output/framing headroom and check
  * again on each actual request, including its restored system/tool messages.
  */
-export function checkContextBudget(messages: AgentMessage[], ctx: ExtensionContext, includeSystem = false): number {
+export function checkContextBudget(messages: AgentMessage[], ctx: ExtensionContext, includeSystem = false, fullProse = false): number {
   const window = ctx.model?.contextWindow;
-  if (!window) throw new Error("Cannot budget full-fidelity turns without the model's context window.");
+  if (!window) throw new Error(`Cannot budget ${fullProse ? "protected prose" : "full-fidelity turns"} without the model's context window.`);
   const tokens = messageTokens(messages) + (includeSystem ? Math.ceil((ctx.getSystemPrompt?.() ?? "").length / 4) : 0);
   const reserve = contextReserve(ctx);
-  if (tokens + reserve > window) throw new Error(`Full-fidelity context needs ~${tokens.toLocaleString()} input tokens plus ${reserve.toLocaleString()} reserved tokens (window ${window.toLocaleString()}). Change PROSE+TOOLS/FULL turns to PROSE or PRUNED with /filter-turns. Nothing was silently shortened.`);
+  if (tokens + reserve > window) {
+    const name = fullProse ? "Protected turn context" : "Full-fidelity context";
+    const modes = fullProse ? "FULL PROSE, PROSE+TOOLS or FULL" : "PROSE+TOOLS/FULL";
+    throw new Error(`${name} needs ~${tokens.toLocaleString()} input tokens plus ${reserve.toLocaleString()} reserved tokens (window ${window.toLocaleString()}). Change ${modes} turns to PROSE or PRUNED with /filter-turns. Nothing was silently shortened.`);
+  }
   return tokens;
 }
 
@@ -218,8 +222,9 @@ export function checkpointContextMessages(summary: string, slots: TurnSlot[], fi
 }
 
 export function checkCheckpointBudget(summary: string, slots: TurnSlot[], fidelity: TurnFidelities,
-  entries: SessionEntry[], boundary: string, ctx: ExtensionContext): void {
-  if (Object.keys(fidelity).length) checkContextBudget(frameCheckpoint(checkpointContextMessages(summary, slots, fidelity, entries, boundary)), ctx, true);
+  entries: SessionEntry[], boundary: string, ctx: ExtensionContext, fullProse = false): void {
+  if (fullProse || Object.keys(fidelity).length)
+    checkContextBudget(frameCheckpoint(checkpointContextMessages(summary, slots, fidelity, entries, boundary)), ctx, true, fullProse);
 }
 
 /** UI-only, complete text/arguments/output preview; image bytes are identified,

@@ -12,6 +12,7 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
   const huge = "CAP_POLICY_CONTENT ".repeat(12000) + "CAP_POLICY_END";
   const make = (content = huge) => {
     const manager = SessionManager.inMemory(cwd);
+    manager.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 0 });
     const u = manager.appendMessage(user(content));
     const kept = manager.appendMessage(user("Retained tail"));
     const ref = { current: manager };
@@ -213,6 +214,7 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
 module.exports.defaultBudgetTests = async function ({ factory, SessionManager, root, load, makeContext, user, capControl }) {
   console.log("== Default cap: warn 25%, without a character environment override ==");
   const manager = SessionManager.inMemory(root);
+  manager.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 0 });
   const content = "DEFAULT_PERCENT_CAP ".repeat(12000);
   const u = manager.appendMessage(user(content));
   const kept = manager.appendMessage(user("Retained tail"));

@@ -8,8 +8,8 @@ extension builds a checkpoint without changing that boundary or calling a model:
 
 | Content | Treatment |
 |---|---|
-| User messages | Kept verbatim, subject to the size guard. |
-| Assistant prose | Kept, subject to the size guard. |
+| User messages | Kept verbatim, subject to the per-prompt limit and the checkpoint size guard. |
+| Assistant prose | Kept, subject to the per-message prose limit and the checkpoint size guard. |
 | Tool calls | Short signatures with outcome labels; full arguments and outputs remain recoverable. |
 | Assistant thinking | Removed from the checkpoint; retained in the raw session. |
 | Tool outputs | Mostly removed; selected bash observations and explicitly retained reads remain. All remain in raw history. |
@@ -211,12 +211,20 @@ relevance judgment, model call or filesystem mutation is introduced.
 
 ### Selective full-fidelity turns
 
-The same picker has four modes: `[X] PRUNED`, `[ ] PROSE`, `[○] PROSE+TOOLS`, and
-`[■] FULL`. `[-] LOCKED` is an independent availability state and remains unchanged.
-Space switches any kept mode to PRUNED, or PRUNED to PROSE. `f` cycles all four modes;
-for pending recent-tail pre-flags it only toggles PRUNED/PROSE. Both controls always
+The picker has four standard modes: `[X] PRUNED`, `[ ] PROSE`, `[○] PROSE+TOOLS`,
+and `[■] FULL`. A `*` marks a turn with truncated prose in the saved checkpoint,
+or one that would hit a per-message limit in PROSE. These editable turns also
+have `[+] FULL PROSE`. `[-] LOCKED` is an independent availability state. Space
+switches any kept mode to PRUNED, or PRUNED to PROSE. `f` cycles the available
+modes; for pending recent-tail pre-flags it only toggles PRUNED/PROSE. Both controls
 act on the whole owning user turn. Expansion and confirmation preview show the
 chosen representation; preview also estimates token growth.
+
+`fullProseTurnIds` is an optional list of raw user IDs, separate from native
+`fidelity`. FULL PROSE protects user and assistant prose rows from both the
+per-message limits and total checkpoint cap, across all canonical spans of that
+turn. Tool calls stay compacted as usual. The saved checkpoint needs no new
+projection format; older checkpoints without this field have no protected prose.
 
 The compaction/revision stores a `fidelity` map of raw user IDs to `tools`/`full`
 and generated `slots`, never another copy of raw payloads. PRUNED continues to use
@@ -245,9 +253,10 @@ choices also override aside pre-flags. An empty revision clears old fidelity rat
 than falling back to the source checkpoint's map. Explicit summary compaction gets
 expanded historical text as its previous summary and may summarize it normally.
 
-Native message token estimates count as fixed overhead in the character cap; only
-PROSE is trimmable. Independent context-window checks run before saving and after
-system restoration on each actual request, with output/framing headroom. They use
+Native message token estimates count as fixed overhead in the character cap.
+Standard PROSE remains trimmable. For native turns and FULL PROSE, independent
+context-window checks run before saving and after system restoration on each
+actual request, with output/framing headroom. They use
 Pi's token estimates, not a provider tokenizer. Oversized updates save no revision;
 subsequent budget/projection failures explicitly abort the active operation (a hook
 exception alone is not a cancellation gate). Existing full-fidelity content is never
@@ -367,6 +376,14 @@ not text parsed from earlier checkpoints. Reload, resume and tree navigation use
 the active branch's choices and candidates.
 
 #### How cap trimming works
+
+Before measuring the total checkpoint budget, the renderer limits each compacted
+user prompt to `maxUserPromptChars` characters and each assistant message's prose
+(not its tool signatures) to `maxAssistantProseChars`, plus a truncation marker
+where needed. The limits are independent of the total cap and affect presentation
+only: raw messages, canonical spans, the recent tail, native fidelity turns and
+opaque bases are unchanged. Rebuilds use canonical text, so raising or disabling
+a limit can restore previously hidden prose.
 
 The pure renderer/size guard lives in `extensions/lib/checkpoint-cap.ts`, separately
 from Pi hooks, cap-policy dialogs, and session access in `extensions/index.ts`.

@@ -8,6 +8,8 @@ export interface Preferences {
   compactionMethod: CompactionMethod;
   capMode: CapMode;
   capBudget: CapBudget;
+  maxUserPromptChars: number;
+  maxAssistantProseChars: number;
   lookupModel: string;
   lookupTurns: number;
   lookupMaxCalls: number;
@@ -17,6 +19,8 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   compactionMethod: "verbatim",
   capMode: "warn",
   capBudget: { unit: "percent", value: 25 },
+  maxUserPromptChars: 4000,
+  maxAssistantProseChars: 8000,
   lookupModel: "",
   lookupTurns: 25,
   lookupMaxCalls: 3,
@@ -31,7 +35,7 @@ export const MAIN_MODE_ENTRY = "transparent-compact:main-agent-lookup";
 // DEPRECATED: legacy autoFilter settings and transparent-compact:auto-filter
 // session entries are intentionally ignored. TODO(1.x.x): remove this note and
 // the associated autoFilter compatibility fixtures; do not restore the option.
-export const PREFERENCE_KEYS: PreferenceKey[] = ["compactionMethod", "capMode", "capBudget",
+export const PREFERENCE_KEYS: PreferenceKey[] = ["compactionMethod", "capMode", "capBudget", "maxUserPromptChars", "maxAssistantProseChars",
   "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
 
 export function validCapBudget(value: unknown): value is CapBudget {
@@ -55,6 +59,8 @@ export function validPreference(key: PreferenceKey, value: unknown): boolean {
     case "compactionMethod": return value === "verbatim" || value === "summary";
     case "capMode": return value === "on" || value === "off" || value === "warn";
     case "capBudget": return validCapBudget(value);
+    case "maxUserPromptChars":
+    case "maxAssistantProseChars": return integer(value, 0) !== undefined;
     case "mainAgentLookup": return typeof value === "boolean";
     case "lookupModel": return typeof value === "string" && (!value.trim() || /^[^/\s]+\/\S+$/.test(value.trim()));
     case "lookupTurns": return integer(value, 1) !== undefined;
@@ -109,6 +115,8 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     compactionMethod: validPreference("compactionMethod", file.compactionMethod) ? file.compactionMethod as CompactionMethod : DEFAULT_PREFERENCES.compactionMethod,
     capMode: validPreference("capMode", file.capMode) ? file.capMode as CapMode : DEFAULT_PREFERENCES.capMode,
     capBudget: cfg.defaultCapBudget,
+    maxUserPromptChars: integer(file.maxUserPromptChars, 0) ?? DEFAULT_PREFERENCES.maxUserPromptChars,
+    maxAssistantProseChars: integer(file.maxAssistantProseChars, 0) ?? DEFAULT_PREFERENCES.maxAssistantProseChars,
     lookupModel: cfg.lookupModel ?? DEFAULT_PREFERENCES.lookupModel, lookupTurns: cfg.lookupTurns, lookupMaxCalls: cfg.lookupMaxCalls,
     mainAgentLookup: cfg.mainAgentLookup,
   };

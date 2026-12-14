@@ -33,7 +33,7 @@ import type { Message as AiMessage, Model, Tool as AiTool } from "@earendil-work
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { capSpans, renderToolLine, renderToolStub, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
+import { capSpans, isProseLine, limitProseLines, renderToolLine, renderToolStub, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
 import { CAP_ENTRY, parseCapBudget, capBudgetText, sessionPreferences } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
@@ -645,6 +645,7 @@ interface FilterRevision {
   summary: string;
   filteredTurnIds: string[];
   keptAsideTurnIds: string[];
+  fullProseTurnIds?: string[];
   fidelity?: TurnFidelities;
   slots?: TurnSlot[];
   readRetention: ReadRetention;
@@ -680,6 +681,18 @@ function turnFidelities(entries: SessionEntry[]): TurnFidelities {
     (latestVerbatimCompaction(entries)?.details as { fidelity?: TurnFidelities } | undefined)?.fidelity ?? {};
 }
 
+function fullProseTurns(entries: SessionEntry[]): string[] {
+  const revision = latestFilterRevision(entries);
+  return (revision ? revision.data : latestVerbatimCompaction(entries)?.details as Pick<FilterRevision, "fullProseTurnIds"> | undefined)
+    ?.fullProseTurnIds ?? [];
+}
+
+function checkpointExpansionTargets(entries: SessionEntry[]): ExpansionTarget[] {
+  const revision = latestFilterRevision(entries);
+  return (revision ? revision.data : latestVerbatimCompaction(entries)?.details as Pick<FilterRevision, "expansionTargets"> | undefined)
+    ?.expansionTargets ?? [];
+}
+
 function projectCheckpoint(messages: AgentMessage[], entries: SessionEntry[]): AgentMessage[] {
   const compaction = latestVerbatimCompaction(entries), revision = latestFilterRevision(entries);
   const fidelity = turnFidelities(entries);
@@ -711,7 +724,8 @@ function preparedMessageSources(entries: SessionEntry[], messages: AgentMessage[
 }
 
 function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set<string>, firstKeptEntryId: string,
-  retained: ReadOutput[], selected = excluded, fidelity: TurnFidelities = turnFidelities(entries)): FilterTurn[] {
+  retained: ReadOutput[], selected = excluded, prose?: { maxUserPromptChars: number; maxAssistantProseChars: number; full: Set<string> }): FilterTurn[] {
+  const fidelity = turnFidelities(entries);
   const owners = turnOwners(entries), flagged = preflaggedTurns(entries);
   const cut = entries.findIndex((entry) => entry.id === firstKeptEntryId);
   const tailOwners = new Set(entries.slice(cut).filter((entry) => entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary")
@@ -721,17 +735,28 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
   // currently supplied by native turns or marked as belonging to pruned turns.
   const inline = retainReadSpans(spans, retained.filter((read) =>
     entries.findIndex((entry) => entry.id === read.entryId) < cut), new Set());
-  for (const span of inline.spans) span.lines.forEach((line, index) => {
-    const owner = span.turnIds?.[index];
-    if (owner) { const group = lines.get(owner) ?? []; group.push(line); lines.set(owner, group); }
-  });
+  const truncated = new Set(prose?.full);
+  if (prose) for (const target of checkpointExpansionTargets(entries)) {
+    const owner = target.source.kind === "prose" ? owners.get(target.source.entryId) : undefined;
+    if (owner) truncated.add(owner);
+  }
+  for (const span of inline.spans) {
+    const limited = prose && limitProseLines(span, prose.maxUserPromptChars, prose.maxAssistantProseChars);
+    span.lines.forEach((line, index) => {
+      const owner = span.turnIds?.[index];
+      if (!owner) return;
+      const group = lines.get(owner) ?? []; group.push(line); lines.set(owner, group);
+      if (limited && limited[index] !== line) truncated.add(owner);
+    });
+  }
   return entries.filter((entry) => entry.type === "message" && entry.message.role === "user").map((entry) => {
     const content = lines.get(entry.id) ?? [];
     const deferred = tailOwners.has(entry.id);
     const unavailable = deferred ? (flagged.has(entry.id) ? undefined : "in retained recent tail")
       : content.length === 0 ? "not individually represented in checkpoint" : undefined;
     const cache = new Map<string, { tokens: number; lines: string[] }>();
-    return { id: entry.id, fidelity: fidelity[entry.id], fidelityInfo: (mode) => {
+    return { id: entry.id, fidelity: fidelity[entry.id], proseTruncated: !unavailable && !deferred && truncated.has(entry.id),
+      fullProse: prose?.full.has(entry.id), fidelityInfo: (mode) => {
       if (!cache.has(mode)) {
         const messages = fidelityMessages(entries, { [entry.id]: mode }, firstKeptEntryId).get(entry.id)!;
         let preview: string[] | undefined;
@@ -745,14 +770,16 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
 }
 
 function applyTurnSelection(choices: FilterTurn[], result: TurnSelection, preflags: Set<string>,
-  excluded: Set<string>, keptAsides: Set<string>, fidelity: TurnFidelities): void {
-  const selected = new Set(result.pruned);
+  excluded: Set<string>, keptAsides: Set<string>, fidelity: TurnFidelities, fullProse: Set<string>): void {
+  const selected = new Set(result.pruned), restoreProse = new Set(result.fullProse);
   for (const turn of choices) {
     if (turn.unavailable) continue;
     if (!turn.deferred) {
       if (selected.has(turn.id)) excluded.add(turn.id); else excluded.delete(turn.id);
       if (!selected.has(turn.id) && result.fidelity[turn.id]) fidelity[turn.id] = result.fidelity[turn.id];
       else delete fidelity[turn.id];
+      if (!selected.has(turn.id) && !fidelity[turn.id] && turn.proseTruncated && restoreProse.has(turn.id)) fullProse.add(turn.id);
+      else fullProse.delete(turn.id);
     }
     if (preflags.has(turn.id)) {
       if (selected.has(turn.id)) keptAsides.delete(turn.id); else keptAsides.add(turn.id);
@@ -884,6 +911,7 @@ async function buildMechanicalSummary(opts: {
   spanExpansionAnchors?: ExpansionAnchor[];
   expansionTargets?: ExpansionTarget[]; // output: final visible fragments and internal provenance
   filteredTurnIds?: string[];
+  fullProseTurnIds?: Set<string>;
   fidelity?: TurnFidelities;
   slots?: TurnSlot[]; // generated output placements; no raw payloads
   presentation?: { shortened: boolean }; // optional presentation-accounting output
@@ -892,6 +920,8 @@ async function buildMechanicalSummary(opts: {
   firstKeptEntryId?: string; // start of the verbatim (uncompacted) tail
   readRetention: ReadRetention;
   cwd: string;
+  maxUserPromptChars: number;
+  maxAssistantProseChars: number;
   notify: (msg: string) => void;
   chooseCap: (size: { overhead: number; lineChars: number }) => Promise<number | undefined | null>;
 }): Promise<string | undefined> {
@@ -911,7 +941,17 @@ async function buildMechanicalSummary(opts: {
   }], retained, excluded);
   if (inserted.unplaced.length) throw new Error(`Cannot retain read ${inserted.unplaced[0].entryId} (${inserted.unplaced[0].path}): its original position is not in a verbatim span. Choose another read or set it to OFF.`);
   const rendered = fidelitySpans(filterSpans(inserted.spans, excluded), fidelity);
-  const allSpans = rendered.spans;
+  let fullProseChars = 0;
+  const allSpans = opts.fullProseTurnIds?.size ? rendered.spans.map((span) => {
+    const protectedLines = [...(span.protectedLines ?? [])];
+    span.lines.forEach((line, index) => {
+      const owner = span.turnIds?.[index];
+      if (!owner || !opts.fullProseTurnIds!.has(owner) || !isProseLine(line)) return;
+      protectedLines.push(index);
+      fullProseChars += line.length + 1;
+    });
+    return { ...span, protectedLines };
+  }) : rendered.spans;
   const locations = new Locations(opts.cwd, opts.locations ?? checkpointLocations(opts.branchEntries));
   const dictionary = (ids: string[]) => locations.render(new Set(ids));
   const dictionaryCost = (ids: string[]) => { const text = dictionary(ids); return text ? text.length + 2 : 0; };
@@ -921,7 +961,7 @@ async function buildMechanicalSummary(opts: {
   // Inline reads count in span size exactly once and are structurally protected
   // from capping. The opaque base and native messages remain fixed overhead.
   const baseOpen = base ? `<compacted-base kind="${base.kind}" compacted-at="${base.at}">` : "";
-  const retainedChars = allSpans.reduce((total, span) => total + (span.protectedLines ?? [])
+  const retainedChars = rendered.spans.reduce((total, span) => total + (span.protectedLines ?? [])
     .filter((index) => !rendered.markers.has(span.turnIds?.[index] ?? ""))
     .reduce((n, index) => n + span.lines[index].length + 1, 0), 0);
   let overhead = nativeChars + SECTION_HEADER.length + 2;
@@ -940,14 +980,16 @@ async function buildMechanicalSummary(opts: {
       ? `Conversation from ${keptTime} onward continues verbatim below — it was not compacted.`
       : `Conversation continues verbatim below — it was not compacted.`;
   overhead += closingLine.length + 2;
-  const lines = allSpans.map((s) => s.lines);
-  const lineChars = lines.reduce((total, span) => total + span.reduce((n, line) => n + line.length + 1, 0), 0);
+  const displayLines = allSpans.map((span) => limitProseLines(span, opts.maxUserPromptChars, opts.maxAssistantProseChars));
+  const lineChars = displayLines.reduce((total, span) => total + span.reduce((n, line) => n + line.length + 1, 0), 0);
   const maxChars = await opts.chooseCap({ overhead: overhead + dictionaryCost(allLocationIds), lineChars });
   if (maxChars === null) return undefined;
   if (maxChars !== undefined && base && base.summary.length > maxChars)
     opts.notify(`transparent-compact: the base block alone is ${base.summary.length.toLocaleString()} chars (budget ${maxChars.toLocaleString()}); it is kept un-capped`);
   if (maxChars !== undefined && retainedChars > maxChars)
     opts.notify(`transparent-compact: retained reads alone are ${retainedChars.toLocaleString()} chars (budget ${maxChars.toLocaleString()}); they are kept un-capped`);
+  if (maxChars !== undefined && fullProseChars > maxChars)
+    opts.notify(`transparent-compact: FULL PROSE alone is ${fullProseChars.toLocaleString()} chars (budget ${maxChars.toLocaleString()}); it is kept un-capped`);
   if (maxChars !== undefined && nativeChars > maxChars)
     opts.notify(`transparent-compact: full-fidelity turns alone are ~${nativeChars.toLocaleString()} estimated chars (budget ${maxChars.toLocaleString()}); they are kept un-capped. Only PROSE can be trimmed.`);
   const anchors = allSpans.map((span) => {
@@ -964,7 +1006,7 @@ async function buildMechanicalSummary(opts: {
         const display = anchor.callIndex === undefined ? text : calls?.find((call) => call.index === anchor.callIndex)?.text;
         if (display) opts.expansionTargets!.push({ text: display, source: anchor.source });
       }
-    }));
+    }), displayLines);
   if (opts.presentation) opts.presentation.shortened = capped.trimmed.some(Boolean) || capped.tightened.some(Boolean);
 
   const blocks: string[] = [];
@@ -1464,12 +1506,9 @@ function sessionTranscript(ctx: { sessionManager: { getBranch: () => SessionEntr
 
 /** Read only the active checkpoint's generated expansion index. */
 export function expandCheckpointText(ctx: { sessionManager: { getBranch: () => SessionEntry[] } }, query: ExpansionQuery): ExpansionResult {
-  const branch = ctx.sessionManager.getBranch(), compaction = latestVerbatimCompaction(branch);
-  if (!compaction) return { status: "not-found" };
-  const revision = latestFilterRevision(branch);
-  const targets = revision ? revision.data.expansionTargets :
-    (compaction.details as { expansionTargets?: ExpansionTarget[] }).expansionTargets;
-  return expandTargets(sessionEntries(ctx), targets ?? [], query);
+  const branch = ctx.sessionManager.getBranch();
+  if (!latestVerbatimCompaction(branch)) return { status: "not-found" };
+  return expandTargets(sessionEntries(ctx), checkpointExpansionTargets(branch), query);
 }
 
 // ============================================================================
@@ -1569,13 +1608,14 @@ export default function (pi: ExtensionAPI) {
   // and keep the current one active on subsequent requests (not just the first).
   pi.on("context_with_system", (event, ctx) => {
     const entries = ctx.sessionManager.getBranch();
+    const hasFullProse = fullProseTurns(entries).length > 0;
     try {
       const projected = projectReorientation(projectCheckpoint(event.messages, entries), entries);
       const messages = latestVerbatimCompaction(entries) ? frameCheckpoint(projected) : projected;
-      if (Object.keys(turnFidelities(entries)).length) checkContextBudget(messages, ctx);
+      if (hasFullProse || Object.keys(turnFidelities(entries)).length) checkContextBudget(messages, ctx, false, hasFullProse);
       if (messages.length !== event.messages.length || messages.some((m, i) => m !== event.messages[i])) return { messages };
     } catch (error) {
-      ctx.ui.notify(`Full-fidelity context blocked: ${errMsg(error)}`, "error");
+      ctx.ui.notify(`${hasFullProse ? "Protected turn" : "Full-fidelity"} context blocked: ${errMsg(error)}`, "error");
       ctx.abort(); // Hook errors alone do not cancel Pi requests. Abort explicitly.
       throw error;
     }
@@ -1603,7 +1643,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   const filterTurns = {
-    description: "Choose checkpoint turn modes: pruned, prose, prose+tools or full; no compaction",
+    description: "Choose checkpoint turn modes, including full prose for truncated turns; no compaction",
     handler: async (args: string, ctx: ExtensionContext, reads = false) => {
       const command = reads ? "/retain-reads" : "/filter-turns";
       if (args.trim()) { ctx.ui.notify(`Usage: ${command}`, "error"); return; }
@@ -1645,6 +1685,7 @@ export default function (pi: ExtensionAPI) {
         const previousExcluded = filteredTurns(entries), previousKept = keptAsideTurns(entries);
         const excluded = new Set(previousExcluded), keptAsides = new Set(previousKept);
         const previousFidelity = turnFidelities(entries), fidelity = { ...previousFidelity }, slots: TurnSlot[] = [];
+        const previousFullProse = new Set(fullProseTurns(entries)), fullProse = new Set(previousFullProse);
         const preflags = preflaggedTurns(entries);
         const anchor = latestFilterRevision(entries) ?? compaction;
         const savedRetention = anchor.type === "custom" ? anchor.data.readRetention : canonical.readRetention;
@@ -1658,23 +1699,27 @@ export default function (pi: ExtensionAPI) {
           renderRetainedReads(catalog, retention, entries, compaction.firstKeptEntryId,
             new Set(previousExcluded), previousFidelity) === previousRetained;
         const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id))]);
+        const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), entries);
         const choices = filterChoices(entries, collectBaseAndSpans(entries).spans, excluded,
-          compaction.firstKeptEntryId, selectedReads(catalog, retention), proposed);
-        const unchanged = (pruned: Set<string>, kept: Set<string>, modes: TurnFidelities) =>
+          compaction.firstKeptEntryId, selectedReads(catalog, retention), proposed,
+          { maxUserPromptChars, maxAssistantProseChars, full: previousFullProse });
+        const unchanged = (pruned: Set<string>, kept: Set<string>, modes: TurnFidelities, restored: Set<string>) =>
           pruned.size === previousExcluded.length && previousExcluded.every((id) => pruned.has(id)) &&
           kept.size === previousKept.length && previousKept.every((id) => kept.has(id)) &&
+          restored.size === previousFullProse.size && [...previousFullProse].every((id) => restored.has(id)) &&
           JSON.stringify(Object.entries(modes).sort()) === JSON.stringify(Object.entries(previousFidelity).sort());
-        const cap = capSettings(entries, pi.getSettings());
-        const renderCheckpoint = (pruned: Set<string>, modes: TurnFidelities, placements: TurnSlot[], preview: boolean, presentation?: { shortened: boolean }, expansionTargets?: ExpansionTarget[]) => buildMechanicalSummary({
+        const renderCheckpoint = (pruned: Set<string>, modes: TurnFidelities, restored: Set<string>, placements: TurnSlot[], preview: boolean,
+          presentation?: { shortened: boolean }, expansionTargets?: ExpansionTarget[]) => buildMechanicalSummary({
           reason: canonical.span.reason, branchEntries: entries,
-          now: canonical.span.at, rebuildExisting: true, spanLines: [], filteredTurnIds: [...pruned], fidelity: modes, slots: placements, presentation, expansionTargets,
+          now: canonical.span.at, rebuildExisting: true, spanLines: [], filteredTurnIds: [...pruned],
+          fullProseTurnIds: restored, fidelity: modes, slots: placements, presentation, expansionTargets,
           firstKeptEntryId: compaction.firstKeptEntryId,
           ...checkpointEvidence(entries, compaction.firstKeptEntryId, ctx.cwd,
             retention, canonical.readFiles, canonical.modifiedFiles, pruned),
-          cwd: ctx.cwd, notify: preview ? () => {} : (message) => ctx.ui.notify(message, "warning"),
+          cwd: ctx.cwd, maxUserPromptChars, maxAssistantProseChars, notify: preview ? () => {} : (message) => ctx.ui.notify(message, "warning"),
           chooseCap: preview ? async () => {
-            if (cap.mode === "off") return undefined;
-            const limit = capBudgetChars(cap.budget, ctx.model?.contextWindow);
+            if (capMode === "off") return undefined;
+            const limit = capBudgetChars(capBudget, ctx.model?.contextWindow);
             if (limit === undefined) throw new Error("Cannot preview a percentage cap without the model's context window.");
             return limit; // Warn-mode previews assume applying the current cap; never open a dialog or persist policy here.
           } : (size) => chooseCapBudget(pi, ctx, signal, "manual", size, "checkpoint update"),
@@ -1697,14 +1742,15 @@ export default function (pi: ExtensionAPI) {
         const estimateSelection = async (selection: TurnSelection): Promise<ContextEstimate> => {
           baseline ??= Promise.resolve().then(() => measure(saved.summary, saved.slots ?? [], previousFidelity, new Set(previousExcluded))).catch(() => undefined);
           const pruned = new Set(previousExcluded), kept = new Set(previousKept), modes = { ...previousFidelity }, placements: TurnSlot[] = [];
-          applyTurnSelection(choices, selection, preflags, pruned, kept, modes);
+          const restored = new Set(previousFullProse);
+          applyTurnSelection(choices, selection, preflags, pruned, kept, modes, restored);
           const original = await baseline;
-          if (unchanged(pruned, kept, modes) && sameRetention()) return { ...(original ?? measure(saved.summary, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
+          if (unchanged(pruned, kept, modes, restored) && sameRetention()) return { ...(original ?? measure(saved.summary, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
           const presentation = { shortened: false };
-          const summary = await renderCheckpoint(pruned, modes, placements, true, presentation);
+          const summary = await renderCheckpoint(pruned, modes, restored, placements, true, presentation);
           if (summary === undefined) throw new Error("Checkpoint preview cancelled.");
           const estimated = measure(summary, placements, modes, pruned,
-            presentation.shortened ? cap.mode === "warn" ? "confirmation" : "automatic" : undefined);
+            presentation.shortened ? capMode === "warn" ? "confirmation" : "automatic" : undefined);
           return { ...estimated, delta: original ? estimated.tokens - original.tokens : undefined,
             noticeDelta: original?.noticeTokens && estimated.noticeTokens ? {
               pruning: (previousExcluded.length > 0) === (pruned.size > 0) ? 0 : estimated.noticeTokens.pruning - original.noticeTokens.pruning,
@@ -1718,15 +1764,15 @@ export default function (pi: ExtensionAPI) {
         } else {
           const result = await pickFilteredTurns(ctx, choices, signal, estimateSelection);
           if (result === undefined) return;
-          applyTurnSelection(choices, result, preflags, excluded, keptAsides, fidelity);
+          applyTurnSelection(choices, result, preflags, excluded, keptAsides, fidelity, fullProse);
         }
-        if (unchanged(excluded, keptAsides, fidelity) && sameRetention()) {
+        if (unchanged(excluded, keptAsides, fidelity, fullProse) && sameRetention()) {
           ctx.ui.notify("No checkpoint context changes.", "info"); return;
         }
         const expansionTargets: ExpansionTarget[] = [];
-        const summary = await renderCheckpoint(excluded, fidelity, slots, false, undefined, expansionTargets);
+        const summary = await renderCheckpoint(excluded, fidelity, fullProse, slots, false, undefined, expansionTargets);
         if (summary === undefined) return;
-        checkCheckpointBudget(summary, slots, fidelity, entries, compaction.firstKeptEntryId, ctx);
+        checkCheckpointBudget(summary, slots, fidelity, entries, compaction.firstKeptEntryId, ctx, fullProse.size > 0);
         const current = ctx.sessionManager.getBranch();
         if (ctx.sessionManager.getSessionId() !== sessionId || latestVerbatimCompaction(current)?.id !== compaction.id ||
             latestFilterRevision(current)?.id !== revisionId || ctx.sessionManager.getLeafId() !== entries.at(-1)?.id || !ctx.isIdle() || ctx.hasPendingMessages()) {
@@ -1734,6 +1780,7 @@ export default function (pi: ExtensionAPI) {
         }
         pi.appendEntry(FILTER_REVISION_ENTRY, { compactionId: compaction.id, summary, readRetention: retention, expansionTargets,
           filteredTurnIds: [...excluded], keptAsideTurnIds: [...keptAsides],
+          ...(fullProse.size ? { fullProseTurnIds: [...fullProse] } : {}),
           ...(Object.keys(fidelity).length ? { fidelity, slots } : {}) } satisfies FilterRevision);
         ctx.ui.notify("Checkpoint context updated. No additional history compacted; recent messages and boundary unchanged.", "info");
       } catch (error) {
@@ -1944,12 +1991,13 @@ export default function (pi: ExtensionAPI) {
       const excluded = new Set(filteredTurns(branchEntries));
       const keptAsides = new Set(keptAsideTurns(branchEntries));
       const fidelity = { ...turnFidelities(branchEntries) }, slots: TurnSlot[] = [];
+      const fullProse = new Set(fullProseTurns(branchEntries));
       // /fl is an explicit request to prune at the next eligible compaction,
       // manual or automatic. Never prune a turn that overlaps the recent tail,
       // or re-prune an aside the user explicitly kept/restored in the editor.
       const preflags = preflaggedTurns(branchEntries);
       if (preflags.size > 0) {
-        const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id))]);
+        const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id) && !fullProse.has(id))]);
         const choices = filterChoices(branchEntries, [...collectBaseAndSpans(branchEntries).spans, span],
           excluded, preparation.firstKeptEntryId, selectedReads(catalog, canonicalRetained), proposed);
         for (const turn of choices)
@@ -1958,6 +2006,7 @@ export default function (pi: ExtensionAPI) {
       const filteredTurnIds = [...excluded];
       const evidence = checkpointEvidence(branchEntries, preparation.firstKeptEntryId, ctx.cwd,
         canonicalRetained, canonicalReadFiles, canonicalModifiedFiles, excluded);
+      const { maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), branchEntries);
       const summary = await buildMechanicalSummary({
         reason, // pi's raw reason, passed through unchanged
         branchEntries,
@@ -1968,17 +2017,19 @@ export default function (pi: ExtensionAPI) {
         spanTurnIds: span.turnIds,
         spanReadPositions: span.readPositions,
         spanExpansionAnchors: span.expansionAnchors, expansionTargets,
-        filteredTurnIds, fidelity, slots,
+        filteredTurnIds, fullProseTurnIds: fullProse, fidelity, slots,
         spanFrom,
         spanTo,
         firstKeptEntryId: preparation.firstKeptEntryId,
         ...evidence,
         cwd: ctx.cwd,
+        maxUserPromptChars,
+        maxAssistantProseChars,
         notify: (m) => ctx.ui?.notify?.(m, "warning"),
         chooseCap: (size) => chooseCapBudget(pi, ctx, signal, reason, size),
       });
       if (summary === undefined || signal?.aborted) return { cancel: true };
-      checkCheckpointBudget(summary, slots, fidelity, branchEntries, preparation.firstKeptEntryId, ctx);
+      checkCheckpointBudget(summary, slots, fidelity, branchEntries, preparation.firstKeptEntryId, ctx, fullProse.size > 0);
 
       ctx.ui?.notify?.(
         `transparent-compact: ~${preparation.tokensBefore.toLocaleString()} tokens -> verbatim checkpoint; full transcript kept in the session`,
@@ -2001,6 +2052,7 @@ export default function (pi: ExtensionAPI) {
             expansionTargets,
             ...(filteredTurnIds.length ? { filteredTurnIds } : {}),
             ...(keptAsides.size ? { keptAsideTurnIds: [...keptAsides] } : {}),
+            ...(fullProse.size ? { fullProseTurnIds: [...fullProse] } : {}),
             ...(Object.keys(fidelity).length ? { fidelity, slots } : {}),
             // Only this compaction's own span (un-capped lines). Earlier spans
             // are re-rendered from the earlier entries' details — no nesting.
@@ -2012,8 +2064,9 @@ export default function (pi: ExtensionAPI) {
         },
       };
     } catch (err) {
-      // Fail closed rather than discard explicit filtering/fidelity/retention.
-      const preserveFiltering = preflaggedTurns(branchEntries).size > 0 || retainingReads || filteredTurns(branchEntries).length > 0 || Object.keys(turnFidelities(branchEntries)).length > 0;
+      // Fail closed rather than discard explicit filtering, prose, fidelity or retention choices.
+      const preserveFiltering = preflaggedTurns(branchEntries).size > 0 || retainingReads || filteredTurns(branchEntries).length > 0 ||
+        fullProseTurns(branchEntries).length > 0 || Object.keys(turnFidelities(branchEntries)).length > 0;
       ctx.ui?.notify?.(`transparent-compact: failed to build checkpoint (${errMsg(err)}); ${preserveFiltering ? "compaction cancelled" : "falling back to Pi's summary compaction"}`, "error");
       return preserveFiltering ? { cancel: true } : undefined;
     }

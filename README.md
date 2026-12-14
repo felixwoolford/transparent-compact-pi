@@ -182,6 +182,8 @@ If you save globally or locally the settings save to Pi's `~/.pi/agent/settings.
 | `capMode` | `"warn"` | `"warn"`, `"on"` or `"off"` |
 | `maxSummaryPercent` | `25` | Cap as a percentage of the model's context window |
 | `maxSummaryChars` | Unset | Fixed character cap; takes precedence over the percentage |
+| `maxUserPromptChars` | `4000` | **User prompt limit**: characters kept per prompt in verbatim checkpoint prose. `0` disables this limit. |
+| `maxAssistantProseChars` | `8000` | **Assistant prose limit**: characters of prose kept per assistant message in verbatim checkpoints. `0` disables this limit. |
 | `lookupModel` | Session model | `provider/modelId`; must support tool calls |
 | `lookupTurns` | `25` | Maximum substantive search turns per lookup |
 | `lookupMaxCalls` | `3` | Maximum consecutive lookup attempts; `0` means unlimited |

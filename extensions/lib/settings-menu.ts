@@ -17,12 +17,15 @@ const same = (a: unknown, b: unknown) => a === b ||
   (validCapBudget(a) && validCapBudget(b) && a.unit === b.unit && a.value === b.value);
 const labels: Record<PreferenceKey, string> = {
   compactionMethod: "Compaction method", capMode: "Cap mode", capBudget: "Cap budget",
+  maxUserPromptChars: "User prompt limit", maxAssistantProseChars: "Assistant prose limit",
   lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
   compactionMethod: "Summary uses Pi's original compaction, effectively disabling transparent-compact. Context pruning is incompatible; context_lookup remains available but may be used less effectively.",
   capMode: "Warn asks before trimming; on trims automatically; off disables the verbatim cap.",
   capBudget: "Enter a percentage, characters (c), or estimated tokens (t), e.g. 25%, 80000c, 20000t. Tokens use 4 characters each.",
+  maxUserPromptChars: "Characters to keep per user prompt in verbatim checkpoint prose. 0 disables this limit; prompt submission and history are unchanged.",
+  maxAssistantProseChars: "Characters to keep per assistant message in verbatim checkpoint prose, excluding tool signatures. 0 disables this limit.",
   lookupModel: "Choose from Pi's scoped models, or use the session model. With no model scope configured, all available models are listed.",
   lookupTurns: "Positive integer: maximum substantive search turns per subagent lookup. Continuation pages have a separate ceiling.",
   lookupMaxCalls: "Non-negative integer: consecutive subagent lookup limit. Zero means unlimited.",

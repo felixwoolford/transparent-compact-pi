@@ -307,6 +307,7 @@ async function capTests(ext, SessionManager, root, budget) {
   fs.mkdirSync(cwd);
   const manager = SessionManager.inMemory(cwd);
   const ctx = makeContext(manager, cwd);
+  manager.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 0 });
   const huge = (label) => `PASTED LOG LINE ${label} `.repeat(2000) + `\nEND_OF_LOG_${label}`;
   const a = manager.appendMessage(user(huge("A")));
   const b = manager.appendMessage(user(huge("B")));

@@ -87,6 +87,8 @@ export interface FilterTurn {
   lines: string[];
   selected?: boolean;
   filtered?: boolean;
+  proseTruncated?: boolean;
+  fullProse?: boolean;
   fidelity?: Fidelity;
   fidelityInfo?: (mode: Fidelity) => { tokens: number; lines: string[] };
   deferred?: boolean;
@@ -105,8 +107,10 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
   return ctx.ui.custom<TurnSelection | undefined>((tui, theme, kb, done) => {
     const selected = new Set(turns.filter((turn) => turn.selected).map((turn) => turn.id));
     const fidelity: TurnFidelities = Object.fromEntries(turns.filter((turn) => turn.fidelity && !selected.has(turn.id)).map((turn) => [turn.id, turn.fidelity!]));
-    const originalMode = (turn: FilterTurn): TurnMode => turn.filtered ? "pruned" : turn.fidelity ?? "prose";
-    const modeOf = (turn: FilterTurn): TurnMode => selected.has(turn.id) ? "pruned" : fidelity[turn.id] ?? "prose";
+    const fullProse = new Set(turns.filter((turn) => turn.fullProse && !selected.has(turn.id)).map((turn) => turn.id));
+    const hasTruncatedProse = turns.some((turn) => turn.proseTruncated);
+    const originalMode = (turn: FilterTurn): TurnMode => turn.filtered ? "pruned" : turn.fidelity ?? (turn.fullProse ? "full-prose" : "prose");
+    const modeOf = (turn: FilterTurn): TurnMode => selected.has(turn.id) ? "pruned" : fidelity[turn.id] ?? (fullProse.has(turn.id) ? "full-prose" : "prose");
     // PROSE shares a checkpoint message, so count its text (including line breaks)
     // without adding message framing per turn. The whole-context estimate applies the cap.
     const proseTokens = new Map(turns.map((turn) => [turn.id,
@@ -122,9 +126,11 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
     const setMode = (turn: FilterTurn, mode: TurnMode) => {
       if (mode === "pruned") selected.add(turn.id); else selected.delete(turn.id);
       if (mode === "tools" || mode === "full") fidelity[turn.id] = mode; else delete fidelity[turn.id];
+      if (mode === "full-prose") fullProse.add(turn.id); else fullProse.delete(turn.id);
       refreshEstimate();
     };
-    const selection = (): TurnSelection => ({ pruned: [...selected], fidelity: { ...fidelity } });
+    const selection = (): TurnSelection => ({ pruned: [...selected], fidelity: { ...fidelity },
+      ...(fullProse.size ? { fullProse: [...fullProse] } : {}) });
     let notice: string | undefined;
     let disposed = false, generation = 0, queued = false, estimating = false;
     let estimated: ContextEstimate | undefined, estimateError = estimate ? "" : "Context estimator unavailable";
@@ -189,7 +195,8 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
       return [{ turn, number: index + 1, child: false, text: turn.label },
         ...details.map((text) => ({ turn, number: index + 1, child: true, text }))];
     });
-    const pageSize = () => Math.max(1, tui.terminal.rows - (tui.terminal.rows >= 16 ? 10 + sizeReadout(100).lines.length : 9));
+    const pageSize = () => Math.max(1, tui.terminal.rows - (tui.terminal.rows >= 16 ? 10 + sizeReadout(100).lines.length : 9) -
+      (!review && hasTruncatedProse ? 1 : 0));
     const stateOf = (turn: FilterTurn): { label: string; color: "dim" | "warning" | "success" | "text" | "accent"; hint: string } => {
       const checked = selected.has(turn.id);
       if (turn.unavailable) return { label: "Locked", color: "dim", hint: `Locked — ${turn.unavailable}` };
@@ -197,6 +204,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         ? { label: "Pending", color: "warning", hint: "Pending pruning — recent tail unchanged; f only toggles the flag" }
         : { label: "PROSE", color: "success", hint: "Keep — pending exclusion cancelled" };
       const mode = modeOf(turn);
+      if (mode === "full-prose") return { label: MODE_LABELS[mode], color: "accent", hint: "FULL PROSE — no prose trimming; tools stay as signatures" };
       if (mode === "tools" || mode === "full") return { label: MODE_LABELS[mode], color: "accent",
         hint: mode === "tools" ? "PROSE+TOOLS — complete tools; thinking markers only" : "FULL — all recorded content, including thinking" };
       if (checked) return { label: "PRUNED", color: "warning", hint: turn.filtered
@@ -205,10 +213,11 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         ? "Restore — compacted prose returns to the checkpoint" : turn.selected ? "Keep — pre-flag cancelled" : "PROSE — our standard mechanical compaction" };
     };
     const changeSummary = () => {
-      let exclude = 0, restore = 0, pending = 0, keep = 0, tools = 0, full = 0;
+      let exclude = 0, restore = 0, pending = 0, keep = 0, restoredProse = 0, tools = 0, full = 0;
       for (const turn of turns) {
         if (turn.unavailable) continue;
         const checked = selected.has(turn.id), mode = modeOf(turn);
+        if (mode === "full-prose") { if (mode !== originalMode(turn)) restoredProse++; continue; }
         if (mode === "tools") { if (mode !== originalMode(turn)) tools++; continue; }
         if (mode === "full") { if (mode !== originalMode(turn)) full++; continue; }
         if (checked && turn.deferred) pending++;
@@ -216,7 +225,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         else if (!checked && turn.filtered) restore++;
         else if (!checked && turn.selected) keep++;
       }
-      return `${exclude} pruned · ${restore} restored · ${keep} keep · ${pending} pending · ${tools} tools · ${full} full`;
+      return `${exclude} pruned · ${restore} restored · ${keep} keep · ${pending} pending${restoredProse ? ` · ${restoredProse} full prose` : ""} · ${tools} tools · ${full} full`;
     };
     const finish = (value: TurnSelection | undefined) => { disposed = true; generation++; signal.removeEventListener("abort", abort); done(value); };
     const abort = () => finish(undefined);
@@ -252,6 +261,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         if (roomy) out.push(line(review ? theme.fg("accent", changeSummary())
           : theme.fg("warning", "[X] Pruned") + theme.fg("muted", "  [ ] Prose  ") + theme.fg("accent", "[○] Prose+tools  [■] Full") +
             theme.fg("dim", "  [-] Locked")));
+        if (!review && hasTruncatedProse) out.push(line(theme.fg("warning", "* Truncated prose · f: Full prose")));
         const readout = sizeReadout(innerWidth);
         out.push(line(theme.fg(readout.color, readout.lines[0])));
         if (roomy) {
@@ -290,7 +300,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
                 (innerWidth >= 24 ? theme.fg("dim", `${String(number).padStart(String(turns.length).length)}  `) : "") +
                 (innerWidth >= 60 ? theme.fg(state.color, state.label.toUpperCase().padEnd(13)) +
                   theme.fg(mode === "pruned" ? "dim" : "muted", `${tokens.padStart(TOKEN_WIDTH)}  `) : "") +
-                theme.fg(turn.unavailable ? "dim" : "text", content);
+                (turn.proseTruncated ? theme.fg("warning", "* ") : "") + theme.fg(turn.unavailable ? "dim" : "text", content);
             }
             out.push(line(row, focused));
           }
@@ -337,7 +347,8 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
             setMode(current.turn, selected.has(current.turn.id) ? "prose" : "pruned");
             cursor = visible.findIndex((row) => row.turn.id === current.turn.id);
           } else if (current && matchesKey(data, "f") && !current.turn.unavailable) {
-            const cycle: TurnMode[] = current.turn.deferred ? ["pruned", "prose"] : ["pruned", "prose", "tools", "full"];
+            const cycle: TurnMode[] = current.turn.deferred ? ["pruned", "prose"] : current.turn.proseTruncated
+              ? ["pruned", "prose", "full-prose", "tools", "full"] : ["pruned", "prose", "tools", "full"];
             const next = cycle[(cycle.indexOf(modeOf(current.turn)) + 1) % cycle.length];
             try {
               if (next === "tools" || next === "full") current.turn.fidelityInfo?.(next);
@@ -355,12 +366,12 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
                 const before = originalMode(turn);
                 const asContent = (lines: string[]): PreviewLine[] => lines.flatMap((line) => line.split("\n")).map((text) => ({ text, kind: "content" }));
                 let content: PreviewLine[];
-                if ((before === "tools" || before === "full") && (mode === "pruned" || mode === "prose")) {
+                if ((before === "tools" || before === "full") && (mode === "pruned" || mode === "prose" || mode === "full-prose")) {
                   let previous: string[];
                   try { previous = turn.fidelityInfo?.(before).lines ?? turn.lines; }
                   catch (error) { previous = [`Original native group unavailable: ${String(error)}`]; }
                   content = [{ text: "Current native content being removed:", kind: "note" }, ...asContent(previous)];
-                  if (mode === "prose") content.push({ text: "Retained as PROSE (subject to the cap):", kind: "note" }, ...asContent(turn.lines));
+                  if (mode !== "pruned") content.push({ text: mode === "prose" ? "Retained as PROSE (subject to the cap):" : "Retained as FULL PROSE:", kind: "note" }, ...asContent(turn.lines));
                 } else content = asContent(turn.deferred ? [turn.label] : mode === "tools" || mode === "full" ? turn.fidelityInfo?.(mode).lines ?? turn.lines : turn.lines);
                 return [{ text: `${action}: turn ${turn.id} (${MODE_LABELS[before]} → ${MODE_LABELS[mode]})`, kind: "heading" },
                   ...content, { text: "", kind: "content" }];

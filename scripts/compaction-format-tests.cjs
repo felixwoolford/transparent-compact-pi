@@ -7,14 +7,15 @@ const { locationId, locationLine } = require('./location-test-helpers.cjs');
 module.exports = async function ({ ext, SessionManager, root, compact, makeContext, assistant, toolCall, text, user }) {
   console.log("== Compact signatures: relative paths, payload sizes, and 160-character head-only previews ==");
   const cwd = path.join(root, "format project+[a](b)");
-  const build = async (messages, { budget, fileOps } = {}) => {
+  const build = async (messages, { budget, fileOps, warn = false, tail = "Retained format tail" } = {}) => {
     const manager = SessionManager.inMemory(cwd);
     manager.appendCustomEntry("transparent-compact:cap-compaction", {
-      mode: budget === undefined ? "off" : "on", budget: { unit: "chars", value: budget ?? 80000 },
+      mode: warn ? "warn" : budget === undefined ? "off" : "on", budget: { unit: "chars", value: budget ?? 80000 },
     });
     const ids = messages.map((m) => manager.appendMessage(m));
-    const kept = manager.appendMessage(user("Retained format tail"));
+    const kept = manager.appendMessage(user(tail));
     const ctx = makeContext(manager, cwd);
+    if (warn) { ctx.hasUI = true; ctx.ui.select = () => assert.fail("per-message truncation should fit without a total-cap warning"); }
     const before = JSON.stringify(manager.getBranch());
     const result = await ext.handlers.session_before_compact({
       branchEntries: manager.getBranch(), reason: "threshold", signal: new AbortController().signal,
@@ -143,6 +144,47 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   assert.equal(shortened.c.details.span.lines.length, 1);
   assert(span(shortened.c.summary).includes('trimmed="true"'), "same line count but shortened text is marked");
   assert(shortened.c.summary.includes("[truncated +"));
+
+  console.log("== Prose limits: per-role sizing, independent settings, and recovery ==");
+  const head = "LONG_PROMPT_START\n".padEnd(3999, "x");
+  const oversized = head + "😀" + "y".repeat(4000) + "LONG_PROMPT_END";
+  const atLimit = "z".repeat(4000), longTail = "t".repeat(5000);
+  const replyStart = "LONG_REPLY_START ".padEnd(4500, "r"), replyEnd = "s".repeat(4500) + "LONG_REPLY_END";
+  const longReply = `${replyStart}\n${replyEnd}`;
+  const prompts = [user(oversized), user(atLimit), assistant([
+    text(replyStart), toolCall("bash", { command: "printf prose-stub" }, "prose-stub"), text(replyEnd),
+  ], "toolUse")];
+  const limited = await build(prompts, { tail: longTail });
+  const fits = await build(prompts, { budget: 17000, warn: true });
+  const marker = "… (very large user prompt truncated)", replyMarker = "… (very large assistant message truncated)";
+  for (const result of [limited, fits]) {
+    assert(span(result.c.summary).includes(`[User]: ${head}${marker}\n`), "do not split an emoji at the 4000-character boundary");
+    assert(!result.c.summary.includes("LONG_PROMPT_END"));
+    assert(result.c.summary.includes(`[User]: ${atLimit}\n`));
+    assert(result.c.summary.includes(`[Assistant]: ${longReply.slice(0, 8000)}${replyMarker}\n`));
+    assert(!result.c.summary.includes("LONG_REPLY_END"));
+    assert(result.c.summary.includes('[Tools]: bash "printf prose-stub" [unknown]'), "tool signatures are not part of the prose limit");
+    assert.equal(result.c.details.span.lines[0], `[User]: ${oversized}`);
+    assert(result.c.details.span.lines.includes(`[Assistant]: ${longReply}`));
+  }
+  const { manager: limitedManager, ctx: limitedCtx, c: limitedCheckpoint, kept: keptLongTail } = limited;
+  limitedManager.appendCompaction(limitedCheckpoint.summary, keptLongTail, limitedCheckpoint.tokensBefore, limitedCheckpoint.details, true);
+  assert(limitedManager.buildSessionContext().messages.some((message) => message.role === "user" && message.content === longTail));
+  for (const [quote, original] of [["LONG_PROMPT_START", oversized], ["LONG_REPLY_START", longReply]]) {
+    const recovered = await ext.tools.context_expand.execute("long-prose", { text: quote }, undefined, undefined, limitedCtx);
+    assert(!recovered.isError && recovered.content[0].text.endsWith(original));
+  }
+  limitedManager.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 12, maxAssistantProseChars: 0 });
+  const nextTail = limitedManager.appendMessage(user("Next long-prompt tail"));
+  const smaller = await compact(ext, limitedCtx, [keptLongTail], nextTail);
+  assert(smaller.summary.includes(`[User]: ${oversized.slice(0, 12)}${marker}\n`));
+  assert(smaller.summary.includes(`[Assistant]: ${longReply}\n`));
+  limitedManager.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 0, maxAssistantProseChars: 24 });
+  const finalTail = limitedManager.appendMessage(user("Final long-prompt tail"));
+  const restored = await compact(ext, limitedCtx, [nextTail], finalTail);
+  assert(restored.summary.includes(oversized) && restored.summary.includes(longTail));
+  assert(!restored.summary.includes(marker));
+  assert(restored.summary.includes(`[Assistant]: ${longReply.slice(0, 24)}${replyMarker}\n`));
 
   const removed = await build([assistant([text("REMOVED_PROSE " + "r".repeat(2000))])], { budget: 700 });
   assert(span(removed.c.summary).includes('trimmed="true"'));

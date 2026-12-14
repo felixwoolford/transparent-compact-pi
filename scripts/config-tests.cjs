@@ -77,6 +77,7 @@ module.exports = async function configTests(h) {
     assert.deepEqual(resolveConfig(trusted), resolve({ ...settings, maxSummaryPercent: 10, lookupTurns: 2 }));
     const make = (config) => {
       const manager = SessionManager.inMemory(cwd);
+      manager.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 0 });
       const u = manager.appendMessage(user("CONFIG_CAP_CONTENT ".repeat(5000)));
       const kept = manager.appendMessage(user("Retained tail"));
       const ref = { current: manager, settings: config };
@@ -100,7 +101,7 @@ module.exports = async function configTests(h) {
     const reloaded = load(factory, project.ref);
     await capControl(reloaded, () => project.ref.settings).handler("", project.ctx);
     assert((await project.status()).includes("budget 3000c"));
-    assert.equal(project.manager.getEntries().filter((e) => e.type === "custom").length, 0, "reading defaults does not persist them");
+    assert.equal(project.manager.getEntries().filter((e) => e.type === "custom").length, 1, "reading defaults does not persist them");
 
     console.log("== Configured caps affect compaction; recorded session choices override files and environment ==");
     const attempt = (f) => f.ext.handlers.session_before_compact({ branchEntries: f.manager.getBranch(), reason: "manual",
