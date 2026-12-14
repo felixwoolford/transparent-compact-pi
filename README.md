@@ -70,7 +70,9 @@ Each selection covers a user message and all following activity up to the next u
 | **FULL** `[■]` | All recorded content, including thinking and images |
 | **LOCKED** `[-]` | Not available for editing |
 
-Navigate with **↑/↓**; use **←/→** to collapse or expand details. Press **Space** to prune a turn or restore it to **PROSE + SIG**, or **f** to cycle through its available modes. Press **Enter** to review changes, then **Enter** again to save; **Esc** goes back or cancels.
+Navigate with **↑/↓**; use **←/→** to collapse or expand details. Press **Space** to cycle **PROSE + SIG → PROSE ONLY → PRUNED → PROSE + SIG**. From any other editable mode, **Space** goes straight to **PRUNED**. Press **f** to cycle through all available modes.
+
+Press **Enter** to review changes, then **Enter** again to save; **Esc** goes back or cancels.
 
 The editor estimates the token cost of each turn in its selected mode, the total context size, and how much your changes save or cost.
 

@@ -111,7 +111,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
 
   // Both current Pi no-op outcomes share the same editor, not another compaction.
   ctx.compact = (options) => options.onError(new Error("Nothing to compact (session too small)"));
-  ctx.ui.custom = interact(["right", "down", " ", "enter", (screen) => assert(screen.includes("LOW_VALUE_STARTUP")),
+  ctx.ui.custom = interact(["right", "down", " ", " ", "enter", (screen) => assert(screen.includes("LOW_VALUE_STARTUP")),
     "end", (screen) => { assert(screen.includes("LOW_VALUE_AFTER_SPLIT")); assert(screen.includes("LOW_VALUE_STARTUP_OUTPUT")); },
     "esc", "enter", "home", "enter"]);
   await command.handler("", ctx);
@@ -191,7 +191,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
 
   console.log("== Text-only modes: split turns, read suppression, persistence and restoration ==");
   manager.branch(restoredHead);
-  await edit([" ", "f", "f", "enter", "end", (screen) => {
+  await edit([" ", "enter", "end", (screen) => {
     assert(screen.includes("LOW_VALUE_AFTER_SPLIT"));
     assert(!screen.includes("LOW_VALUE_STARTUP_OUTPUT") && !screen.includes("aside-only.ts"));
   }, "enter"]);
@@ -243,7 +243,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   manager.branch(restoredLater.id);
 
   // A summary compaction must consume the active revision as well.
-  await edit([" ", "enter", "enter"]);
+  await edit([" ", " ", "enter", "enter"]);
   const activeRevision = manager.getBranch().at(-1);
   manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
   const summaryPreparation = { previousSummary: "stale", firstKeptEntryId: restoredNext,
@@ -393,7 +393,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   await edit([" ", "enter", (screen) => assert(screen.includes("Cancel pre-flag")), "enter"], asideCtx, asideExt);
   const kept = (await runAside([asideAgent, asideRead], asideTail)).compaction; persistAside(kept);
   assert(!kept.details.filteredTurnIds && kept.summary.includes("PREFLAGGED_READ_OUTPUT"));
-  await edit([" ", "enter", "enter"], asideCtx, asideExt);
+  await edit([" ", " ", "enter", "enter"], asideCtx, asideExt);
   const prunedAsideHead = asideManager.getLeafId();
   assert.deepEqual(asideManager.getBranch().at(-1).data.filteredTurnIds, [asideUser]);
   assert.deepEqual(asideManager.getBranch().at(-1).data.keptAsideTurnIds, []);
@@ -477,7 +477,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     const checkpoint = runtimeManager.getBranch().at(-1);
     assert.equal(checkpoint.type, "compaction"); assert(checkpoint.summary.includes("RUNTIME_LOW_VALUE"));
     assert(!checkpoint.details.filteredTurnIds, "Escape leaves an ordinary completed compaction");
-    runtimeUi.custom = interact([" ", "enter", "enter"]);
+    runtimeUi.custom = interact([" ", " ", "enter", "enter"]);
     await session.prompt("/compact-filtered"); // Already compacted, checkpoint is the leaf.
     const revision = runtimeManager.getBranch().at(-1);
     assert.equal(revision.data.compactionId, checkpoint.id); assert.deepEqual(revision.data.filteredTurnIds, [asideId]);
@@ -516,7 +516,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     await session.prompt("CONTINUE_AFTER_RESTORATION");
     assert(JSON.stringify(requests.at(-1)).includes("RUNTIME_PREFLAGGED_TURN") && JSON.stringify(requests.at(-1)).includes("RUNTIME_LOW_VALUE"));
     assert(!JSON.stringify(requests.at(-1)).includes(FILTER_EXPLANATION));
-    runtimeUi.custom = interact([" ", "enter", "enter"]); await session.prompt("/filter-turns");
+    runtimeUi.custom = interact([" ", " ", "enter", "enter"]); await session.prompt("/filter-turns");
     await session.prompt("Advance the normal compaction boundary.\n" + "Additional useful task context. ".repeat(500));
     await session.compact();
     const afterNormal = runtimeManager.getBranch().findLast((e) => e.type === "compaction");

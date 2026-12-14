@@ -52,7 +52,7 @@ module.exports = async function ({ jiti, piRoot }) {
     const instructionsStart = selection.findIndex((line) => plain(line).includes("Controls"));
     assert(rowsStart > 1 && instructionsStart > rowsStart + 1);
     assert(selectedText.includes("PRUNED") && selectedText.includes("PENDING") && selectedText.includes("LOCKED"));
-    assert(selectedText.includes("Enter Review changes") && selectedText.includes("Space Prune"));
+    assert(selectedText.includes("Enter Review changes") && selectedText.includes("Space Cycle"));
     const focus = selection.filter((line) => line.includes(dark.getBgAnsi("selectedBg")));
     assert.equal(focus.length, 1, "one clearly highlighted focused row");
     assert(plain(focus[0]).includes("Keep this task"));
@@ -73,7 +73,7 @@ module.exports = async function ({ jiti, piRoot }) {
     }
     tui.terminal.rows = 26;
     const narrowControls = render(42).map(plain).join("\n");
-    assert(narrowControls.includes("Space Prune") && narrowControls.includes("f Mode") && narrowControls.includes("←/→ Fold") && narrowControls.includes("Esc Cancel"), "core controls fit a narrow split terminal");
+    assert(narrowControls.includes("Space Cycle") && narrowControls.includes("f Mode") && narrowControls.includes("←/→ Fold") && narrowControls.includes("Esc Cancel"), "core controls fit a narrow split terminal");
     const beforeTheme = render();
     activeTheme = light;
     component.invalidate();
@@ -86,14 +86,19 @@ module.exports = async function ({ jiti, piRoot }) {
     const details = press("down").map(plain).join("\n");
     assert(details.includes("└ Assistant  First agent detail"));
     assert(details.includes("Agent detail — Space/f changes its whole user turn"));
-    press(" "); // Select the parent via its inspection-only child.
+    const proseOnly = press(" ").map(plain);
+    assert(proseOnly.some((line) => line.includes("[P]") && line.includes("Keep this task")), "Space from a child switches the whole turn to prose only");
+    assert(press(" ").map(plain).some((line) => line.includes("[X]") && line.includes("Keep this task")), "the next Space prunes that turn");
+    assert(press(" ").map(plain).some((line) => line.includes("[ ]") && line.includes("Keep this task")), "the third Space restores the default");
+    press(" "); press(" "); // Leave the turn pruned for the review.
     press("left");
     press("down");
     press(" "); // Restore a previously excluded turn.
     press("down");
     press(" "); // Cancel a pre-flag.
     press("down");
-    press("f"); press("f"); // Pending recent-tail flags cannot become native modes.
+    press("f"); press("f");
+    press(" "); press(" "); // Pending recent-tail flags only toggle, regardless of key.
     press("down"); // Locked turn.
     assert(press(" ").map(plain).join("\n").includes("Locked — in retained recent tail"));
     press("enter"); await new Promise((resolve) => setImmediate(resolve));

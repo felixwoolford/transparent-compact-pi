@@ -47,7 +47,7 @@ module.exports = async function (h) {
     component.invalidate(); press("right"); press("down"); press("left"); press("down"); press("f"); press(" "); press("up");
     await tick(); assert.equal(pending.length, 1, "navigation, theme invalidation and locked controls do not rebuild estimates");
     const savedReadout = readout();
-    press(" ");
+    press(" "); press(" "); // Quick-cycle to PRUNED without yielding to the estimator.
     assert.deepEqual(readout(), savedReadout, "pending recalculation retains the last values and styling, without a loading flash");
     assert(!render().includes("calculating tokens") && render().includes("Prune — replace this whole turn with a marker"));
     await tick();
@@ -174,14 +174,15 @@ module.exports = async function (h) {
     assert(render().includes(`incl. ~${measuredTail.toLocaleString()} tail`), "the actual tail is measured, not a hard-coded retention target");
     proseTokens = earlyTokens(render());
     assert(proseTokens >= Math.ceil("READ_OUTPUT ".length * 1200 / 4), "PROSE includes the selected inline read");
+    const proseOnly = await press(" ");
     const prunedScreen = await press(" ");
     assert(tokenCount(prunedScreen) > 0, "independently retained reads still contribute after pruning");
     assert.equal(earlyTokens(prunedScreen), proseTokens, "pruned turns show the cost of restoring the default");
     const userOnly = await press("f");
-    const proseOnly = await press("f");
     assert(earlyTokens(userOnly) < earlyTokens(proseOnly) && earlyTokens(proseOnly) < proseTokens);
     assert(tokenCount(userOnly) < tokenCount(proseOnly) && tokenCount(proseOnly) < baseline);
-    const restored = await press("f");
+    await press(" "); // USER ONLY -> PRUNED.
+    const restored = await press(" ");
     assert.equal(tokenCount(restored), baseline);
     assert.equal(earlyTokens(restored), proseTokens);
     const toolsScreen = await press("f");
@@ -274,7 +275,7 @@ module.exports = async function (h) {
     await tick(); assert(!render().includes("scaffolding"), "unchanged context has no added scaffolding indicator");
     assert(!render().includes("Size limit"), "warn policy alone does not imply shortening");
     assert(render().includes(`incl. ~${messageTokens(retainedTailMessages(small.getBranch(), smallTail)).toLocaleString()} tail`));
-    await press(" ");
+    await press(" "); await press(" ");
     const screen = render();
     const note = screen.match(/([+−])~([\d,]+) scaffolding/);
     const net = screen.match(/Net Δ ([+−])([\d,]+)/);

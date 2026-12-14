@@ -237,7 +237,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   // All pages of a pruned turn follow its one marker, even if the original
   // read episode crossed a compaction boundary. Restoring moves them back.
   const splitSources = JSON.stringify(split.manager.getBranch().filter((entry) => entry.type === "compaction"));
-  split.ctx.ui.custom = interact([" ", "enter", "enter"]);
+  split.ctx.ui.custom = interact([" ", " ", "enter", "enter"]);
   await split.ext.commands["filter-turns"].handler("", split.ctx);
   const prunedSplit = split.manager.getBranch().at(-1).data.summary;
   const marker = "\n[Turn manually filtered]\n";
@@ -291,7 +291,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   ui.ctx.ui.custom = interact(["d", "enter", "enter"]); // return to declared FIRST
   await ui.ext.commands["retain-reads"].handler("", ui.ctx);
   assert(JSON.stringify(ui.project()).includes("FIRST_VERSION"));
-  ui.ctx.ui.custom = interact([" ", "enter", "enter"]); await ui.ext.commands["filter-turns"].handler("", ui.ctx);
+  ui.ctx.ui.custom = interact([" ", " ", "enter", "enter"]); await ui.ext.commands["filter-turns"].handler("", ui.ctx);
   assert(JSON.stringify(ui.project()).includes("FIRST_VERSION") && JSON.stringify(ui.project()).includes('filtered-turn=\\"true\\"'));
   ui.ctx.ui.custom = interact([(s) => assert(s.includes("[filtered turn]")), "esc"]);
   await ui.ext.commands["retain-reads"].handler("", ui.ctx);
@@ -321,7 +321,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const cappedTail = capped.append(user("Second")), cap = await capped.compact(cappedTail);
   assert(cap.summary.includes(large) && !cap.summary.includes("Trimmable prose."));
   assert(capped.notices.some((s) => s.includes("retained reads alone") && s.includes("kept un-capped")));
-  capped.ctx.ui.custom = interact([" ", "enter", "enter"]);
+  capped.ctx.ui.custom = interact([" ", " ", "enter", "enter"]);
   await capped.ext.commands["filter-turns"].handler("", capped.ctx);
   const cappedPruned = capped.manager.getBranch().at(-1).data.summary;
   assert(cappedPruned.includes(large));

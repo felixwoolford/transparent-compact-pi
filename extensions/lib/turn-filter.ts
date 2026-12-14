@@ -105,7 +105,7 @@ const TOKEN_WIDTH = 5;
 const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 0 });
 
 /** Tree-like whole-turn selection followed by a scrollable, complete preview.
- * Subentries are inspection-only: space always toggles their owning user turn.
+ * Subentries are inspection-only: Space changes their owning user turn.
  */
 export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn[], signal: AbortSignal,
   estimate?: ContextEstimator): Promise<TurnSelection | undefined> {
@@ -224,7 +224,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
       if (checked) return { label: "PRUNED", color: "warning", hint: turn.filtered
         ? "Already pruned — Space restores PROSE + SIG; f cycles modes" : "Prune — replace this whole turn with a marker" };
       return { label: MODE_LABELS.prose, color: turn.filtered || turn.selected ? "success" : "text", hint: turn.filtered
-        ? "Restore — compacted prose and tool signatures return" : turn.selected ? "Keep — pre-flag cancelled" : "PROSE + SIG — standard compaction with tool signatures" };
+        ? "Restore — compacted prose and tool signatures return" : turn.selected ? "Keep — pre-flag cancelled" : "Space → PROSE ONLY · standard compaction includes tool signatures" };
     };
     const changeSummary = () => {
       let exclude = 0, restore = 0, pending = 0, keep = 0, restoredProse = 0, userOnly = 0, proseOnly = 0, tools = 0, full = 0;
@@ -329,7 +329,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         out.push(rule(theme.fg("muted", "Controls")));
         out.push(line(review
           ? `${key("↑/↓", "Scroll")}  ${theme.fg("accent", theme.bold("PgUp/PgDn"))}  ${theme.fg("accent", theme.bold("Home/End"))}`
-          : `${key("↑/↓", "Move")} ${key("Space", "Prune")} ${key("f", "Mode")} ${key("←/→", "Fold")}`));
+          : `${key("↑/↓", "Move")} ${key("Space", "Cycle")} ${key("f", "Mode")} ${key("←/→", "Fold")}`));
         out.push(line(review
           ? `${key("Enter", "Confirm & save")}   ${key("Esc", "Back")}`
           : `${key("Enter", "Review changes")}   ${key("Esc", "Cancel")}`));
@@ -362,7 +362,9 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
             expanded.delete(current.turn.id);
             cursor = rows().findIndex((row) => row.turn.id === current.turn.id);
           } else if (current && matchesKey(data, Key.space) && !current.turn.unavailable) {
-            setMode(current.turn, selected.has(current.turn.id) ? "prose" : "pruned");
+            const mode = modeOf(current.turn);
+            const next = mode === "pruned" ? "prose" : mode === "prose" && !current.turn.deferred ? "prose-only" : "pruned";
+            setMode(current.turn, next);
             cursor = visible.findIndex((row) => row.turn.id === current.turn.id);
           } else if (current && matchesKey(data, "f") && !current.turn.unavailable) {
             const cycle: TurnMode[] = current.turn.deferred ? ["pruned", "prose"] : [

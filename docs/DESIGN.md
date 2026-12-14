@@ -216,8 +216,9 @@ The picker cycles `[X] PRUNED`, `[U] USER ONLY`, `[P] PROSE ONLY`,
 A `*` marks a turn with truncated prose in the saved checkpoint or one that
 would hit a per-message limit in the default mode. These editable turns also
 have `[+] FULL PROSE` between PROSE + SIG and PROSE+TOOLS. `[-] LOCKED` is an
-independent availability state. Space switches any kept mode to PRUNED, or
-PRUNED to PROSE + SIG. Pending recent-tail pre-flags can only toggle pruning.
+independent availability state. Space cycles PROSE + SIG → PROSE ONLY → PRUNED
+→ PROSE + SIG, and jumps to PRUNED from any other editable mode. Pending
+recent-tail pre-flags can only toggle pruning.
 Both controls act on the whole owning user turn. Expansion and confirmation
 preview show the chosen representation and estimate token changes.
 
