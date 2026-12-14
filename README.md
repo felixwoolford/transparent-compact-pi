@@ -157,6 +157,8 @@ For unattended use, choose **on**. Without an interactive UI, **warn** emits a w
 
 By default, a subagent searches recorded history using the session model. The **Lookup model** picker offers Pi's scoped models—or all available models if no scope is configured. Search by model ID, provider or name, or choose **Use session model**.
 
+**Fork lookup context** is experimental. Enable it in `/compact-settings` to start each lookup with the main agent’s visible conversation and session model instead of the selected lookup model. Search results stay private to the fork; as with ordinary subagent lookup, only its answer returns to the main agent. 
+
 **Lookup search turns** limits each search. **Consecutive lookups** limits consecutive retrieval attempts; `0` means unlimited.
 
 **Direct recovery is experimental.** It lets the main agent search and read history itself, avoiding a separate model call but putting retrieved pages into the main context. The lookup-model and subagent search limits do not apply.
@@ -183,6 +185,7 @@ If you save globally or locally the settings save to Pi's `~/.pi/agent/settings.
 | `maxSummaryPercent` | `25` | Cap as a percentage of the model's context window |
 | `maxSummaryChars` | Unset | Fixed character cap; takes precedence over the percentage |
 | `lookupModel` | Session model | `provider/modelId`; must support tool calls |
+| `lookupFork` | `false` | `true` enables forked subagent lookup; ignored in direct recovery |
 | `lookupTurns` | `25` | Maximum substantive search turns per lookup |
 | `lookupMaxCalls` | `3` | Maximum consecutive lookup attempts; `0` means unlimited |
 | `mainAgentLookup` | `false` | `true` enables experimental direct recovery |
@@ -198,6 +201,7 @@ For individual launches or automation:
 | `MECH_COMPACT_MAX_SUMMARY_PERCENT` | `maxSummaryPercent` |
 | `MECH_COMPACT_MAX_SUMMARY_CHARS` | `maxSummaryChars` |
 | `MECH_COMPACT_LOOKUP_MODEL` | `lookupModel` |
+| `MECH_COMPACT_LOOKUP_FORK` | `lookupFork`: `1` enables, `0` disables |
 | `MECH_COMPACT_LOOKUP_TURNS` | `lookupTurns` |
 | `MECH_COMPACT_LOOKUP_MAX_CALLS` | `lookupMaxCalls` |
 | `MECH_COMPACT_MAIN_AGENT_LOOKUP` | `mainAgentLookup`: `1` enables, `0` disables |

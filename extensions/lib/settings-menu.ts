@@ -17,7 +17,8 @@ const same = (a: unknown, b: unknown) => a === b ||
   (validCapBudget(a) && validCapBudget(b) && a.unit === b.unit && a.value === b.value);
 const labels: Record<PreferenceKey, string> = {
   compactionMethod: "Compaction method", capMode: "Cap mode", capBudget: "Cap budget",
-  lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
+  lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups",
+  lookupFork: "Fork lookup context", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
   compactionMethod: "Summary uses Pi's original compaction, effectively disabling transparent-compact. Context pruning is incompatible; context_lookup remains available but may be used less effectively.",
@@ -26,6 +27,7 @@ const descriptions: Record<PreferenceKey, string> = {
   lookupModel: "Choose from Pi's scoped models, or use the session model. With no model scope configured, all available models are listed.",
   lookupTurns: "Positive integer: maximum substantive search turns per subagent lookup. Continuation pages have a separate ceiling.",
   lookupMaxCalls: "Non-negative integer: consecutive subagent lookup limit. Zero means unlimited.",
+  lookupFork: "Experimental: start the subagent with the full main request for prompt cache reuse. Uses the session model instead of Lookup model. Ignored in direct mode.",
   mainAgentLookup: "Subagent searches in a separate context; direct recovery exposes history tools to the main agent. Direct mode is experimental.",
 };
 export function settingText(key: PreferenceKey, value: Preferences[PreferenceKey]): string {

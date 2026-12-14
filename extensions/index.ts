@@ -12,6 +12,7 @@
  *   MECH_COMPACT_MAX_SUMMARY_CHARS    initial character budget override (takes precedence over percent)
  *   MECH_COMPACT_MAX_SUMMARY_PERCENT  initial percentage of model context (default 25; >0, <=100)
  *   MECH_COMPACT_LOOKUP_MODEL         "provider/modelId" for the lookup subagent
+ *   MECH_COMPACT_LOOKUP_FORK          1 to fork the session model request for lookup
  *   MECH_COMPACT_LOOKUP_TURNS         max substantive search turns (default 25).
  *                                    Valid continuation-only turns are exempt;
  *                                    total search-phase calls capped at 3x this,
@@ -29,11 +30,13 @@ import * as path from "node:path";
 import { homedir } from "node:os";
 import { Type } from "typebox";
 import { contentText, normalizeContext, uuidv7 } from "@earendil-works/pi-ai";
-import type { Message as AiMessage, Model, Tool as AiTool } from "@earendil-works/pi-ai";
+import type { Api, Message as AiMessage, Model, Tool as AiTool } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { capSpans, renderToolLine, renderToolStub, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
+import { LookupRequest, prepareFork } from "./lib/lookup-fork.js";
+import type { LookupFork } from "./lib/lookup-fork.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
 import { CAP_ENTRY, parseCapBudget, capBudgetText, sessionPreferences } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
@@ -1291,13 +1294,12 @@ function lookupPageKey(name: string, args: Record<string, any>): string | undefi
 async function runLookupSubagent(opts: {
   question: string;
   transcripts: Transcript[];
-  model: Model;
+  model: Model<Api>;
   registry: ModelRegistry;
   lookupTurns: number;
   signal: AbortSignal | undefined;
+  fork?: LookupFork;
 }): Promise<string> {
-  const toc = truncateHead(listEntries(opts.transcripts).split("\n").slice(0, 60).join("\n"), 4_000);
-
   const tools: AiTool[] = [
     {
       name: "list_entries",
@@ -1316,17 +1318,27 @@ async function runLookupSubagent(opts: {
     },
   ];
 
-  const messages: AiMessage[] = [
-    {
-      role: "user",
-      content:
-        `Question: ${opts.question}\n\n` +
-        `Transcript files (full raw session branch; ENTRY blocks are anchored by entry id):\n` +
-        opts.transcripts.map((d) => `- ${d.file}`).join("\n") +
-        `\n\nTranscript overview (first entries; list_entries can retrieve additional previews if needed):\n${toc}`,
-      timestamp: Date.now(),
-    },
-  ];
+  const brief = `Question: ${opts.question}\n\n` +
+    `Transcript files (full raw session branch; ENTRY blocks are anchored by entry id):\n` +
+    opts.transcripts.map((d) => `- ${d.file}`).join("\n");
+  const fork = opts.fork && prepareFork(opts.fork, tools, LOOKUP_SYSTEM_PROMPT, brief);
+  const messages: AiMessage[] = fork?.messages ?? [{
+    role: "user", timestamp: Date.now(),
+    content: brief + `\n\nTranscript overview (first entries; list_entries can retrieve additional previews if needed):\n` +
+      truncateHead(listEntries(opts.transcripts).split("\n").slice(0, 60).join("\n"), 4_000),
+  }];
+  const sessionId = opts.fork?.options.sessionId ?? uuidv7();
+  const complete = async (writeup = false) => {
+    const options = { signal: opts.signal, sessionId, maxTokens: 4096 };
+    if (!opts.fork) return opts.registry.complete(opts.model,
+      normalizeContext({ systemPrompt: LOOKUP_SYSTEM_PROMPT, messages, tools: writeup ? undefined : tools }), options);
+    // Keep the declarations in place even for the final write-up. The write-up
+    // never enters dispatch, regardless of what the provider returns.
+    const resp = await opts.registry.streamSimple(opts.model, normalizeContext({ messages: messages.slice() }),
+      { ...options, ...opts.fork.options }).result();
+    opts.fork.stats.record(resp.usage);
+    return resp;
+  };
 
   // Ephemeral admission state only: no telemetry, saved trace, or cursor
   // parsing from untrusted transcript text. Each issued cursor is single-use.
@@ -1345,14 +1357,13 @@ async function runLookupSubagent(opts: {
         case "show_entry":
           return showEntry(opts.transcripts, args, issued);
         default:
-          return `Unknown tool: ${name}`;
+          return fork ? "Invalid retrieval call. Use only the three transcript operations with their specified arguments." : `Unknown tool: ${name}`;
       }
     } catch (err) {
       return `Tool error: ${errMsg(err)}`;
     }
   };
 
-  const sessionId = uuidv7();
   // Continuations do not spend the substantive-search budget, but still cost
   // inference. Bound ALL search-phase model calls, plus one final write-up.
   const maxModelCalls = Math.min(Number.MAX_SAFE_INTEGER, opts.lookupTurns * 3);
@@ -1369,11 +1380,7 @@ async function runLookupSubagent(opts: {
         pagingOnlyNotified = true;
       }
     }
-    const resp = await opts.registry.complete(
-      opts.model,
-      normalizeContext({ systemPrompt: LOOKUP_SYSTEM_PROMPT, messages, tools }),
-      { signal: opts.signal, sessionId, maxTokens: 4096 },
-    );
+    const resp = await complete();
     if (resp.stopReason === "aborted") return "(lookup subagent aborted)";
     if (resp.stopReason === "error") return `(lookup subagent error: ${resp.errorMessage ?? "unknown"})`;
 
@@ -1392,7 +1399,8 @@ async function runLookupSubagent(opts: {
     // New queries, changed parameters, invented/replayed cursors and duplicate
     // continuations consume a search turn, even alongside a valid continuation.
     const available = new Set(continuations);
-    const keys = toolCalls.map((call) => lookupPageKey(String(call.name), (call.arguments ?? {}) as Record<string, any>));
+    const operations = fork ? toolCalls.map(fork.decode) : toolCalls;
+    const keys = operations.map((call) => lookupPageKey(String(call.name), (call.arguments ?? {}) as Record<string, any>));
     const continuationOnly = keys.every((key) => key !== undefined && available.delete(key));
     if (!continuationOnly) {
       if (searchTurns >= opts.lookupTurns) { limit = searchLimit; break; }
@@ -1401,31 +1409,27 @@ async function runLookupSubagent(opts: {
     // Consume before dispatch, so a sibling cannot consume a newly issued page.
     for (const key of keys) if (key) continuations.delete(key);
     messages.push(resp);
-    for (const call of toolCalls) {
-      const args = (call.arguments ?? {}) as Record<string, any>;
-      const result = dispatch(String(call.name), args);
+    for (const [i, call] of toolCalls.entries()) {
+      const operation = operations[i];
+      const result = dispatch(String(operation.name), operation.arguments ?? {});
       messages.push({
         role: "toolResult",
         toolCallId: call.id,
         toolName: String(call.name),
         content: [{ type: "text", text: result }],
-        isError: false,
+        isError: !operation.name,
         timestamp: Date.now(),
       });
     }
   }
 
-  // Either budget is exhausted: one extra tool-free write-up still returns
+  // Either budget is exhausted: one extra no-dispatch write-up still returns
   // usable partial findings without extending searching or paging indefinitely.
   messages.push({ role: "user", content: LOOKUP_WRITEUP_PROMPT, timestamp: Date.now() });
   const marker = `[subagent reached the ${limit}; this is its write-up of partial findings]`;
   let writeupError = "";
   try {
-    const resp = await opts.registry.complete(
-      opts.model,
-      normalizeContext({ systemPrompt: LOOKUP_SYSTEM_PROMPT, messages }),
-      { signal: opts.signal, sessionId, maxTokens: 4096 },
-    );
+    const resp = await complete(true);
     const text = resp.stopReason === "aborted" || resp.stopReason === "error" ? "" : contentText(resp.content);
     if (text) return lookupPartialFindings(text, marker);
   } catch (err) {
@@ -1517,6 +1521,13 @@ export default function (pi: ExtensionAPI) {
     if (next.compactionMethod === "summary") ctx.ui.notify(recoveryText(entries, SUMMARY_COMPACTION_WARNING), "warning");
     else if (collectBaseAndSpans(entries).base?.kind === "model-summary") ctx.ui.notify(recoveryText(entries, MIXED_CONTEXT_WARNING), "warning");
   });
+  // One transient snapshot per main request. Multiple lookup siblings share
+  // the same prefix, never one another's private results.
+  let lookupRequest: LookupRequest | undefined;
+  const clearLookup = () => { lookupRequest = undefined; };
+  pi.on("turn_start", clearLookup);
+  pi.on("before_provider_request", event => { lookupRequest?.observe(event.payload); });
+  pi.on("turn_end", clearLookup);
   // Only bridge a specific /filter-later (or /fl) submission to its actual persisted user
   // message. The next input clears a failed/handled submission, so it cannot
   // accidentally flag a later ordinary prompt. Durable state uses raw entries.
@@ -1529,13 +1540,14 @@ export default function (pi: ExtensionAPI) {
     requestedAside = undefined;
   });
   pi.on("message_end", (event, ctx) => {
+    if (event.message.role === "assistant") lookupRequest?.bind(event.message);
     if (event.message.role !== "user" || asideInputSession !== ctx.sessionManager.getSessionId()) return;
     asideInputSession = undefined;
     // Pi persists this user message immediately after message_end handlers.
     pi.appendEntry(PREFLAG_ENTRY, { timestamp: event.message.timestamp });
   });
-  pi.on("session_shutdown", clearAsideSubmission);
-  pi.on("session_tree", clearAsideSubmission);
+  pi.on("session_shutdown", () => { clearAsideSubmission(); clearLookup(); });
+  pi.on("session_tree", () => { clearAsideSubmission(); clearLookup(); });
 
   // Starting/resuming a run persists the checklist AFTER the starting user
   // message. Existing branch history, not an in-memory flag, prevents repeats.
@@ -1573,6 +1585,8 @@ export default function (pi: ExtensionAPI) {
       const projected = projectReorientation(projectCheckpoint(event.messages, entries), entries);
       const messages = latestVerbatimCompaction(entries) ? frameCheckpoint(projected) : projected;
       if (Object.keys(turnFidelities(entries)).length) checkContextBudget(messages, ctx);
+      const settings = pi.getSettings();
+      lookupRequest = sessionPreferences(settings, entries).lookupFork ? new LookupRequest(messages, ctx, settings) : undefined;
       if (messages.length !== event.messages.length || messages.some((m, i) => m !== event.messages[i])) return { messages };
     } catch (error) {
       ctx.ui.notify(`Full-fidelity context blocked: ${errMsg(error)}`, "error");
@@ -2040,8 +2054,9 @@ export default function (pi: ExtensionAPI) {
           details: undefined,
         };
       }
-      let model: Model | undefined;
-      if (cfg.lookupModel) {
+      const fork = cfg.lookupFork ? lookupRequest?.fork(toolCallId, ctx) : undefined;
+      let model: Model<Api> | undefined = fork?.model;
+      if (!model && cfg.lookupModel) {
         const slash = cfg.lookupModel.indexOf("/");
         if (slash > 0) model = ctx.modelRegistry.find(cfg.lookupModel.slice(0, slash), cfg.lookupModel.slice(slash + 1));
       }
@@ -2055,8 +2070,11 @@ export default function (pi: ExtensionAPI) {
         const transcript = sessionTranscript(ctx);
         if (transcript.index.length === 0)
           return { content: [{ type: "text", text: "No entries found on the session branch." }], details: undefined };
-        const answer = await runLookupSubagent({ question: params.question, transcripts: [transcript], model, registry: ctx.modelRegistry, lookupTurns: cfg.lookupTurns, signal });
-        return { content: [{ type: "text", text: answer }], details: undefined };
+        const answer = await runLookupSubagent({ question: params.question, transcripts: [transcript], model, registry: ctx.modelRegistry, lookupTurns: cfg.lookupTurns, signal, fork });
+        const content = [{ type: "text" as const, text: answer }];
+        if (!fork) return { content, details: cfg.lookupFork ? { mode: "independent-fallback" } : undefined };
+        const { usage, ...stats } = fork.stats;
+        return { content, usage, details: { mode: "fork", ...stats } };
       } catch (err) {
         return { content: [{ type: "text", text: `context_lookup failed: ${errMsg(err)}` }], details: undefined };
       }

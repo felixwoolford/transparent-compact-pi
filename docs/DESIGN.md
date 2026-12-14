@@ -445,8 +445,8 @@ The default substantive search budget is 25 turns. Valid continuation-only turns
 do not spend it; new queries, changed parameters, or replayed cursors do. A separate
 ceiling caps all search-phase model calls at three times the configured turn budget
 (75 by default). A turn may batch multiple tool calls; these are not individual
-search counts. When either budget ends searching, one final tool-free model call
-writes up partial findings; a failed write-up falls back to the latest text,
+search counts. When either budget ends searching, one final model call without
+tool execution writes up partial findings; a failed write-up falls back to the latest text,
 explicitly labeled incomplete. A plain-text answer after the paging-only budget
 warning also carries an incomplete-findings marker, without
 an extra write-up call. Both normal-answer and forced-write-up instructions distinguish
@@ -454,6 +454,39 @@ unreached evidence from absence: an incomplete search does not establish that th
 answer was never recorded. Lookup requests use normal provider caching
 defaults rather than forcing caching off; actual cache behavior and savings vary
 by provider.
+
+### Experimental forked lookup
+
+`lookupFork` changes how `context_lookup` starts, not the checkpoint format or
+which tools the main agent can call. The independent subagent remains the default.
+The extension retains the projected `context_with_system` messages only for the
+current turn, binding lookup IDs to the assistant response they produced. The
+fork starts **before** that response, so it inherits the checkpoint, tail,
+system messages and tool declarations without introducing unresolved tool calls.
+Sibling forks append to separate copies. A missing or mismatched snapshot (for
+example a routed model or a call from another tool) uses independent lookup.
+
+The fork uses the session model, reasoning setting and cache routing ID. It uses
+SSE and requests no server-side continuation to avoid replacing parent state.
+For Responses APIs, the `before_provider_request` input, instructions, tools
+and cache key are reused when available. Pi serializes the private suffix; a
+synthetic boundary separates it from the regenerated prefix and is removed
+before sending. Other transports rely on Pi's `convertToLlm` projection. Later
+extensions can still change the parent request; load this extension last when
+using prompt or payload transforms. Provider cache availability is not assured.
+
+Where Pi can keep tool additions in place, the fork appends `transcript_` tools.
+Otherwise it sends the schemas in the brief and carries each operation as JSON
+in `context_lookup.question` without changing the parent's declarations. Both
+paths validate and dispatch only the three transcript operations locally. Even
+on the final write-up the inherited declarations stay in place for caching, but
+no calls are dispatched. Only the answer returns to the main model.
+
+To measure cross-request reuse, compare `details.firstCacheRead` to
+`details.parentInput` on the `context_lookup` tool result. `details.firstInput`
+also includes the new fork suffix; aggregate `usage` covers all fork calls. `details.transport` identifies the tool
+path; `details.mode` distinguishes `fork` from `independent-fallback`. No fork
+messages, provider bodies or intermediate search pages are saved to the session.
 
 ### Recover historical details
 

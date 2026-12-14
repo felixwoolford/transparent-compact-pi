@@ -11,6 +11,7 @@ export interface Preferences {
   lookupModel: string;
   lookupTurns: number;
   lookupMaxCalls: number;
+  lookupFork: boolean;
   mainAgentLookup: boolean;
 }
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
@@ -20,6 +21,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   lookupModel: "",
   lookupTurns: 25,
   lookupMaxCalls: 3,
+  lookupFork: false,
   mainAgentLookup: false,
 };
 export type PreferenceKey = keyof Preferences;
@@ -32,7 +34,7 @@ export const MAIN_MODE_ENTRY = "transparent-compact:main-agent-lookup";
 // session entries are intentionally ignored. TODO(1.x.x): remove this note and
 // the associated autoFilter compatibility fixtures; do not restore the option.
 export const PREFERENCE_KEYS: PreferenceKey[] = ["compactionMethod", "capMode", "capBudget",
-  "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
+  "lookupModel", "lookupTurns", "lookupMaxCalls", "lookupFork", "mainAgentLookup"];
 
 export function validCapBudget(value: unknown): value is CapBudget {
   if (!value || typeof value !== "object") return false;
@@ -55,6 +57,7 @@ export function validPreference(key: PreferenceKey, value: unknown): boolean {
     case "compactionMethod": return value === "verbatim" || value === "summary";
     case "capMode": return value === "on" || value === "off" || value === "warn";
     case "capBudget": return validCapBudget(value);
+    case "lookupFork":
     case "mainAgentLookup": return typeof value === "boolean";
     case "lookupModel": return typeof value === "string" && (!value.trim() || /^[^/\s]+\/\S+$/.test(value.trim()));
     case "lookupTurns": return integer(value, 1) !== undefined;
@@ -90,15 +93,19 @@ export function resolveConfig(settings: unknown, env: Record<string, string | un
   // Invalid or empty overrides are ignored, just like invalid file values.
   const chars = integer(envNumber("MECH_COMPACT_MAX_SUMMARY_CHARS"), 1) ?? integer(config.maxSummaryChars, 1);
   const percentage = percent(envNumber("MECH_COMPACT_MAX_SUMMARY_PERCENT")) ?? percent(config.maxSummaryPercent) ?? DEFAULT_PREFERENCES.capBudget.value;
-  const direct = nonempty(env.MECH_COMPACT_MAIN_AGENT_LOOKUP);
+  const boolean = (raw: string | undefined, key: "lookupFork" | "mainAgentLookup") => {
+    const override = nonempty(raw);
+    return override === "1" ? true : override === "0" ? false
+      : typeof config[key] === "boolean" ? config[key] : DEFAULT_PREFERENCES[key];
+  };
   return {
     // Resolve each key's precedence first; a fixed character cap wins over a percentage.
     defaultCapBudget: (chars === undefined ? { unit: "percent", value: percentage } : { unit: "chars", value: chars }) as CapBudget,
     lookupTurns: integer(envNumber("MECH_COMPACT_LOOKUP_TURNS"), 1) ?? integer(config.lookupTurns, 1) ?? DEFAULT_PREFERENCES.lookupTurns,
     lookupMaxCalls: integer(envNumber("MECH_COMPACT_LOOKUP_MAX_CALLS"), 0) ?? integer(config.lookupMaxCalls, 0) ?? DEFAULT_PREFERENCES.lookupMaxCalls,
     lookupModel: nonempty(env.MECH_COMPACT_LOOKUP_MODEL) ?? nonempty(config.lookupModel),
-    mainAgentLookup: direct === "1" ? true : direct === "0" ? false
-      : typeof config.mainAgentLookup === "boolean" ? config.mainAgentLookup : DEFAULT_PREFERENCES.mainAgentLookup,
+    lookupFork: boolean(env.MECH_COMPACT_LOOKUP_FORK, "lookupFork"),
+    mainAgentLookup: boolean(env.MECH_COMPACT_MAIN_AGENT_LOOKUP, "mainAgentLookup"),
   };
 }
 
@@ -110,7 +117,7 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     capMode: validPreference("capMode", file.capMode) ? file.capMode as CapMode : DEFAULT_PREFERENCES.capMode,
     capBudget: cfg.defaultCapBudget,
     lookupModel: cfg.lookupModel ?? DEFAULT_PREFERENCES.lookupModel, lookupTurns: cfg.lookupTurns, lookupMaxCalls: cfg.lookupMaxCalls,
-    mainAgentLookup: cfg.mainAgentLookup,
+    lookupFork: cfg.lookupFork, mainAgentLookup: cfg.mainAgentLookup,
   };
   const overrides: Partial<Preferences> = {};
   const apply = (patch: Record<string, unknown>) => {

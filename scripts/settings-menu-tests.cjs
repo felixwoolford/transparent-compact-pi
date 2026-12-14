@@ -52,7 +52,7 @@ module.exports = async function settingsMenuTests(h) {
   const actions = [" ", "down", " ", "down", " ", { value: "12.5%" }, "enter", "down", " ",
     { value: "provider/model" }, "enter", "down", " ", { value: "0" }, "enter",
     (screen) => assert(screen.includes("Invalid value")), { value: "5" }, "enter", "down", " ", { value: "0" }, "enter",
-    "down", " ", "enter", (screen) => assert(screen.includes("2/2 Review") && screen.includes("Apply to this session")), "down", "enter"];
+    "down", " ", "down", " ", "enter", (screen) => assert(screen.includes("2/2 Review") && screen.includes("Apply to this session")), "down", "enter"];
   const chosen = await pickSettings({ ...pickerContext, ui: { custom: interact(actions, ({ component, render, tui }) => {
     const before = component.render(110);
     assert.equal(before.filter((line) => line.includes(dark.getBgAnsi("selectedBg"))).length, 1);
@@ -66,14 +66,14 @@ module.exports = async function settingsMenuTests(h) {
   }) } }, state, false);
   assert.equal(chosen.scope, "project");
   assert.deepEqual(chosen.changes, { compactionMethod: "summary", capMode: "on", capBudget: { unit: "percent", value: 12.5 },
-    lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
+    lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, lookupFork: true, mainAgentLookup: true });
   assert.equal(JSON.stringify(state), original, "draft never mutates the initial state");
   assert.equal(await pickSettings({ ui: { custom: interact([" ", "enter", "esc", "esc"]) } }, state, false), undefined);
   assert.equal(await pickSettings({ ui: { custom: interact(["down", "down", " ", { value: "bad" }, "esc", "esc"]) } }, state, false), undefined);
   const reset = await pickSettings({ ui: { custom: interact(["d", "enter", "enter"]) } }, state, false);
   assert.deepEqual(reset, { changes: { compactionMethod: "verbatim" }, scope: "session" });
   const configured = config.preferenceState({ transparentCompact: { compactionMethod: "summary", capMode: "off", maxSummaryChars: 6000,
-    lookupModel: "file/model", lookupTurns: 7, lookupMaxCalls: 8, mainAgentLookup: true } },
+    lookupModel: "file/model", lookupTurns: 7, lookupMaxCalls: 8, lookupFork: true, mainAgentLookup: true } },
     [{ type: "custom", customType: config.SETTINGS_ENTRY, data: { lookupMaxCalls: 9 } }],
     { MECH_COMPACT_MAX_SUMMARY_CHARS: "9000", MECH_COMPACT_LOOKUP_TURNS: "12", MECH_COMPACT_LOOKUP_MAX_CALLS: "11",
       MECH_COMPACT_LOOKUP_MODEL: "env/model", MECH_COMPACT_MAIN_AGENT_LOOKUP: "1" });

@@ -8,14 +8,14 @@ module.exports = async function configTests(h) {
   const { resolveConfig } = await jiti.import(path.join(__dirname, "../extensions/lib/config.ts"));
   const { SettingsManager } = await jiti.import("@earendil-works/pi-coding-agent");
   const keys = ["MECH_COMPACT_MAX_SUMMARY_PERCENT", "MECH_COMPACT_MAX_SUMMARY_CHARS", "MECH_COMPACT_LOOKUP_MODEL",
-    "MECH_COMPACT_LOOKUP_TURNS", "MECH_COMPACT_LOOKUP_MAX_CALLS", "MECH_COMPACT_MAIN_AGENT_LOOKUP", "MECH_COMPACT_LOOKUP_SESSION_FILE"];
+    "MECH_COMPACT_LOOKUP_TURNS", "MECH_COMPACT_LOOKUP_MAX_CALLS", "MECH_COMPACT_MAIN_AGENT_LOOKUP", "MECH_COMPACT_LOOKUP_FORK", "MECH_COMPACT_LOOKUP_SESSION_FILE"];
   const saved = keys.map((key) => process.env[key]);
   keys.forEach((key) => delete process.env[key]);
   const resolve = (config, env = {}) => resolveConfig({ transparentCompact: config }, env);
   try {
-    console.log("== Configuration: defaults, validation, and all six environment overrides ==");
+    console.log("== Configuration: defaults, validation, and environment overrides ==");
     const defaults = { defaultCapBudget: { unit: "percent", value: 25 }, lookupTurns: 25, lookupMaxCalls: 3,
-      lookupModel: undefined, mainAgentLookup: false };
+      lookupModel: undefined, lookupFork: false, mainAgentLookup: false };
     assert.deepEqual(resolve({}), defaults);
     for (const invalid of [undefined, null, false, 42, "bad", []]) {
       assert.deepEqual(resolveConfig(invalid, {}), defaults);
@@ -24,7 +24,7 @@ module.exports = async function configTests(h) {
     const settings = { maxSummaryPercent: 12.5, lookupTurns: 4, lookupMaxCalls: 0,
       lookupModel: " provider/model/id ", mainAgentLookup: true };
     assert.deepEqual(resolve(settings), { defaultCapBudget: { unit: "percent", value: 12.5 }, lookupTurns: 4,
-      lookupMaxCalls: 0, lookupModel: "provider/model/id", mainAgentLookup: true });
+      lookupMaxCalls: 0, lookupModel: "provider/model/id", lookupFork: false, mainAgentLookup: true });
     assert.deepEqual(resolve({ ...settings, maxSummaryChars: 6000 }).defaultCapBudget, { unit: "chars", value: 6000 });
     assert.equal(resolve({ maxSummaryPercent: 100 }).defaultCapBudget.value, 100);
     assert.equal(resolve({ lookupMaxCalls: 1 }).lookupMaxCalls, 1);
@@ -47,7 +47,9 @@ module.exports = async function configTests(h) {
     const overrides = { MECH_COMPACT_MAX_SUMMARY_PERCENT: " 30 ", MECH_COMPACT_LOOKUP_TURNS: "7",
       MECH_COMPACT_LOOKUP_MAX_CALLS: "2", MECH_COMPACT_LOOKUP_MODEL: " override/model ", MECH_COMPACT_MAIN_AGENT_LOOKUP: "0" };
     assert.deepEqual(resolve(settings, overrides), { defaultCapBudget: { unit: "percent", value: 30 }, lookupTurns: 7,
-      lookupMaxCalls: 2, lookupModel: "override/model", mainAgentLookup: false });
+      lookupMaxCalls: 2, lookupModel: "override/model", lookupFork: false, mainAgentLookup: false });
+    assert.equal(resolve({ lookupFork: true }, { MECH_COMPACT_LOOKUP_FORK: "0" }).lookupFork, false);
+    assert.equal(resolve({}, { MECH_COMPACT_LOOKUP_FORK: "1" }).lookupFork, true);
     assert.deepEqual(resolve({ maxSummaryChars: 6000 }, { ...overrides, MECH_COMPACT_MAX_SUMMARY_CHARS: "9000" }).defaultCapBudget,
       { unit: "chars", value: 9000 });
     assert.deepEqual(resolve({ maxSummaryChars: 6000 }, overrides).defaultCapBudget,

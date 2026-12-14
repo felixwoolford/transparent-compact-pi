@@ -106,5 +106,6 @@ module.exports = async function runtimeLookupTests(h) {
     } finally {
       session.dispose();
     }
+    if (sequential) await require("./fork-lookup-tests.cjs")(h, { loader, loadExtensions, runtime, model });
   }
 };
