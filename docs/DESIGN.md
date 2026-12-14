@@ -1,3 +1,6 @@
+## Note from felix
+
+Unlike the README, which I try to maintain for human eyes, this doc is entirely written by agents for agents. Its claims should be checked against the relevant code when its accuracy is important.
 
 ## How it works
 
