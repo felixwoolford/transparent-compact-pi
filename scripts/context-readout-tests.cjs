@@ -53,7 +53,7 @@ module.exports = async function (h) {
     await tick();
     assert.deepEqual(readout(), savedReadout, "the readout stays stable even when estimation takes longer than a render");
     assert.deepEqual(pending[1].selection.pruned, ["turn"]);
-    press("f"); await tick(); // Pruned -> prose, leaving the preceding request unresolved.
+    press(" "); await tick(); // Restore the default, leaving the preceding request unresolved.
     pending[2].resolve(value(12000, 2000)); await tick();
     assert(render().includes("~12,000") && render().includes("Δ +2,000"));
     pending[1].resolve(value(70000, 60000)); await tick();
@@ -87,10 +87,12 @@ module.exports = async function (h) {
     for (const rows of [10, 16, 18, 32]) for (const width of [1, 8, 24, 42, 80, 120]) { tui.terminal.rows = rows; render(width); }
     tui.terminal.rows = 26;
     press("f"); await tick();
+    assert.deepEqual(pending[6].selection.textModes, { turn: "user-only" });
     pending[6].resolve({ tokens: 8000, reserve: 8192 }); await tick();
     assert(render().includes("~8,000 tokens") && render().includes("window unknown") && render().includes("Δ unknown"));
     press("f"); await tick();
     const late = pending[7], beforeClose = renders.count;
+    assert.deepEqual(late.selection.textModes, { turn: "prose-only" });
     press("esc"); component.dispose();
     late.resolve(value(20000)); await tick();
     assert.equal(renders.count, beforeClose, "closing the dialog discards pending results without rendering");
@@ -174,8 +176,12 @@ module.exports = async function (h) {
     assert(proseTokens >= Math.ceil("READ_OUTPUT ".length * 1200 / 4), "PROSE includes the selected inline read");
     const prunedScreen = await press(" ");
     assert(tokenCount(prunedScreen) > 0, "independently retained reads still contribute after pruning");
-    assert.equal(earlyTokens(prunedScreen), proseTokens, "pruned turns show the cost of restoring PROSE");
-    const restored = await press(" ");
+    assert.equal(earlyTokens(prunedScreen), proseTokens, "pruned turns show the cost of restoring the default");
+    const userOnly = await press("f");
+    const proseOnly = await press("f");
+    assert(earlyTokens(userOnly) < earlyTokens(proseOnly) && earlyTokens(proseOnly) < proseTokens);
+    assert(tokenCount(userOnly) < tokenCount(proseOnly) && tokenCount(proseOnly) < baseline);
+    const restored = await press("f");
     assert.equal(tokenCount(restored), baseline);
     assert.equal(earlyTokens(restored), proseTokens);
     const toolsScreen = await press("f");

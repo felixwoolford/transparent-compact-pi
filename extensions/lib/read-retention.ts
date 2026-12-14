@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { originalProjection, turnOwners } from "./turn-context.js";
+import type { TurnFidelities, TurnTextModes } from "./turn-context.js";
 import type { TurnSpan } from "./turn-filter.js";
 import { remapExpansionAnchors } from "./context-expansion.js";
 
@@ -177,12 +178,13 @@ export function episodeCoverage(episode: ReadEpisode): string {
 
 /** Only extra copies are rendered: OFF never touches normal tool/tail content.
  * Turn pruning does not suppress explicit read retention. Native turns already
- * contain their read output, so they and the recent tail need no duplicate. */
+ * contain their read output, so they and the recent tail need no duplicate.
+ * Text-only turns suppress read copies without changing the retention policy. */
 export function retainedReadOutputs(catalog: ReadFile[], state: ReadRetention, entries: SessionEntry[], boundary: string | undefined,
-  fidelity: Record<string, unknown>): ReadOutput[] {
+  fidelity: TurnFidelities, textModes: TurnTextModes = {}): ReadOutput[] {
   const cut = entries.findIndex((e) => e.id === boundary);
   const visible = new Set(cut < 0 ? [] : entries.slice(cut).map((e) => e.id));
-  return selectedReads(catalog, state).filter((r) => !visible.has(r.entryId) && !fidelity[r.owner ?? ""]);
+  return selectedReads(catalog, state).filter((r) => !visible.has(r.entryId) && (!r.owner || (!fidelity[r.owner] && !textModes[r.owner])));
 }
 
 function renderRetainedRead(read: ReadOutput, excluded: Set<string>): string {
@@ -191,8 +193,8 @@ function renderRetainedRead(read: ReadOutput, excluded: Set<string>): string {
 
 /** Stable comparison of selected copies; never used as a checkpoint section. */
 export function renderRetainedReads(catalog: ReadFile[], state: ReadRetention, entries: SessionEntry[], boundary: string | undefined,
-  excluded: Set<string>, fidelity: Record<string, unknown>): string {
-  return retainedReadOutputs(catalog, state, entries, boundary, fidelity).map((read) => renderRetainedRead(read, excluded)).join("\n");
+  excluded: Set<string>, fidelity: TurnFidelities, textModes?: TurnTextModes): string {
+  return retainedReadOutputs(catalog, state, entries, boundary, fidelity, textModes).map((read) => renderRetainedRead(read, excluded)).join("\n");
 }
 
 /** Insert outputs at recorded result boundaries, not by matching historical text.

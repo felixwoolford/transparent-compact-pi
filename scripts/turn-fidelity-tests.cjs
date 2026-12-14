@@ -78,9 +78,9 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   await ext.commands["filter-turns"].handler("", ctx);
   assert.equal(JSON.stringify(manager.getBranch()), before, "cancelled mode changes are atomic");
   ctx.ui.custom = interact([
-    "right", "down", "f", "f", // The pre-flag starts pruned; cycle to prose, then tools via a child.
+    "right", "down", "f", "f", "f", "f", // The pre-flag starts pruned; select tools via a child.
     (screen) => assert(screen.includes("[○]") && screen.includes("PROSE+TOOLS") && screen.includes("[Thinking omitted]")), "left", "down", "down", "f", "f",
-    (screen) => assert(screen.includes("[■]")), "f", "f", "f", "f", (screen) => assert(screen.includes("[■]")), "right", (screen) => assert(screen.includes("FULL_THINKING_PRESENT")), "left", "down", "f", " ",
+    (screen) => assert(screen.includes("[■]")), "f", "f", "f", "f", "f", "f", (screen) => assert(screen.includes("[■]")), "right", (screen) => assert(screen.includes("FULL_THINKING_PRESENT")), "left", "down", "f", " ",
     (screen) => assert(screen.includes("[-]") && screen.includes("Locked — in retained recent tail")),
     "enter", (screen) => { assert(screen.includes("tokens")); assert(screen.includes("[Thinking omitted]")); },
     "end", (screen) => assert(screen.includes("FULL_RESULT") && screen.includes("[Image attachment: image/png]")), "enter",

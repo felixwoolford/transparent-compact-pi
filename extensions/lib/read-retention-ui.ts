@@ -3,13 +3,14 @@ import { Key, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-wo
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { episodeCoverage, readMode, selectedEpisode } from "./read-retention.js";
 import type { ReadFile, ReadMode, ReadRetention } from "./read-retention.js";
+import type { TurnTextModes } from "./turn-context.js";
 
 const clean = (text: string) => stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 
 /** Local draft only. Enter reviews; a second Enter saves. Escape from the
  * preview returns to selection, Escape from selection discards the draft. */
 export async function pickRetainedReads(ctx: ExtensionContext, files: ReadFile[], initial: ReadRetention,
-  filtered: Set<string>, signal: AbortSignal): Promise<ReadRetention | undefined> {
+  filtered: Set<string>, signal: AbortSignal, textModes: TurnTextModes = {}): Promise<ReadRetention | undefined> {
   return ctx.ui.custom<ReadRetention | undefined>((tui, theme, kb, done) => {
     const state: ReadRetention = { defaults: { ...initial.defaults }, overrides: { ...initial.overrides } };
     let cursor = 0, top = 0, scroll = 0, latestOrder = false;
@@ -19,12 +20,15 @@ export async function pickRetainedReads(ctx: ExtensionContext, files: ReadFile[]
     const rows = () => latestOrder ? [...files].sort((a, b) => a.episodes.at(-1)!.reads.at(-1)!.order - b.episodes.at(-1)!.reads.at(-1)!.order) : files;
     const pageSize = () => Math.max(1, tui.terminal.rows - 9);
     const episodeOf = (file: ReadFile) => selectedEpisode(file, readMode(state, file.path) === "off" ? "first" : readMode(state, file.path))!;
-    const flagged = (file: ReadFile) => episodeOf(file).reads.some((r) => filtered.has(r.owner ?? ""));
+    const turnNote = (owner: string | null) => owner && textModes[owner] ? "hidden by text-only mode" : filtered.has(owner ?? "") ? "filtered turn" : "";
     const chars = (file: ReadFile) => episodeOf(file).reads.reduce((n, r) => n + r.text.join("\n").length, 0);
-    const heading = (file: ReadFile) => `${readMode(state, file.path).toUpperCase().padEnd(6)} ${file.path} · ${episodeCoverage(episodeOf(file))}` +
-      ` · ${chars(file).toLocaleString()} chars${flagged(file) ? " [filtered turn]" : ""}`;
+    const heading = (file: ReadFile) => {
+      const note = turnNote(episodeOf(file).reads[0].owner); // All pages in an episode share one turn.
+      return `${readMode(state, file.path).toUpperCase().padEnd(6)} ${file.path} · ${episodeCoverage(episodeOf(file))}` +
+        ` · ${chars(file).toLocaleString()} chars${note ? ` [${note}]` : ""}`;
+    };
     const contents = (file: ReadFile) => [heading(file), ...episodeOf(file).reads.flatMap((r) => [
-      `Entry ${r.entryId} · offset ${r.offset}${r.limit === undefined ? "" : ` · limit ${r.limit}`}${filtered.has(r.owner ?? "") ? " · filtered turn" : ""}`,
+      `Entry ${r.entryId} · offset ${r.offset}${r.limit === undefined ? "" : ` · limit ${r.limit}`}${turnNote(r.owner) ? ` · ${turnNote(r.owner)}` : ""}`,
       ...r.text.join("\n").split("\n"), "",
     ])];
     const previewLines = () => preview === "read" ? contents(rows()[cursor]) : [
@@ -49,7 +53,7 @@ export async function pickRetainedReads(ctx: ExtensionContext, files: ReadFile[]
         const total = selected.reduce((n, f) => n + chars(f), 0);
         const out = [theme.fg("accent", theme.bold(`Read retention · ${preview === "review" ? "Review" : preview ? "Output preview" : "Select"}`)),
           theme.fg("muted", `${selected.length} files · ${total.toLocaleString()} output chars (~${Math.ceil(total / 4).toLocaleString()} tokens); tail/native duplicates omitted`),
-          theme.fg("muted", preview ? "Historical outputs; retained independently of turn filtering." : `Order: ${latestOrder ? "latest" : "first"} read ascending · OFF / FIRST / LATEST`), ""];
+          theme.fg("muted", preview ? "Historical outputs; text-only turn modes hide retained copies." : `Order: ${latestOrder ? "latest" : "first"} read ascending · OFF / FIRST / LATEST`), ""];
         if (preview) {
           if (!wrapped || wrapped.width !== width) wrapped = { width, lines: previewLines().flatMap((s) => wrapTextWithAnsi(clean(s), Math.max(1, width))) };
           scroll = Math.max(0, Math.min(scroll, wrapped.lines.length - height));

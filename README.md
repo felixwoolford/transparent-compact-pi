@@ -61,16 +61,18 @@ Each selection covers a user message and all following activity up to the next u
 
 | Mode | What stays in context |
 | --- | --- |
-| **PRUNED** `[X]` | A marker in place of the turn |
-| **PROSE** `[ ]` | Conversation text and compact tool stubs |
-| **PROSE+TOOLS** `[○]` | Conversation text and recorded tool arguments and results; thinking markers only |
+| **PROSE + SIG** `[ ]` | Conversation text and compact tool signatures (default) |
+| **PRUNED** `[X]` | A marker in place of the turn; separately retained reads still appear |
+| **USER ONLY** `[U]` | Only the user's input |
+| **PROSE ONLY** `[P]` | User and assistant text, without tool signatures or tool output |
+| **FULL PROSE** `[+]` | Untrimmed user and assistant text with compact tool signatures; available only on turns marked `*` (i.e. turns with exceptionally long prose)|
+| **PROSE+TOOLS** `[○]` | Full user and assistant text and full tool arguments and results; thinking markers only |
 | **FULL** `[■]` | All recorded content, including thinking and images |
 | **LOCKED** `[-]` | Not available for editing |
 
+Navigate with **↑/↓**; use **←/→** to collapse or expand details. Press **Space** to prune a turn or restore it to **PROSE + SIG**, or **f** to cycle through its available modes. Press **Enter** to review changes, then **Enter** again to save; **Esc** goes back or cancels.
 
-Navigate with **↑/↓**; use **←/→** to collapse or expand details. Press **Space** to prune a turn or restore it to PROSE, or **f** to cycle through all four modes. Press **Enter** to review changes, then **Enter** again to save; **Esc** goes back or cancels. The editor shows an estimated context size as you choose.
-
-There are indicators showing how many tokens each turn costs under the usual **PROSE** view; how large the current compacted checkpoint is, and how much any filtering saves or costs.
+The editor estimates the token cost of each turn in its selected mode, the total context size, and how much your changes save or cost.
 
 You can restore filtered turns later. Choices persist in the current session branch through later verbatim compactions and reloads. Turns overlapping Pi's retained recent history are locked until they can be filtered as a whole.
 

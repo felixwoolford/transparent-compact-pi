@@ -189,6 +189,59 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const restoredLater = await compact([tail], restoredNext);
   assert(!restoredLater.details.filteredTurnIds && restoredLater.summary.includes("LOW_VALUE_STARTUP_OUTPUT"));
 
+  console.log("== Text-only modes: split turns, read suppression, persistence and restoration ==");
+  manager.branch(restoredHead);
+  await edit([" ", "f", "f", "enter", "end", (screen) => {
+    assert(screen.includes("LOW_VALUE_AFTER_SPLIT"));
+    assert(!screen.includes("LOW_VALUE_STARTUP_OUTPUT") && !screen.includes("aside-only.ts"));
+  }, "enter"]);
+  const proseOnly = manager.getBranch().at(-1);
+  assert.deepEqual(proseOnly.data.textModes, { [first]: "prose-only" });
+  assert(!proseOnly.data.fidelity && !proseOnly.data.slots);
+  assert(summary().includes("LOW_VALUE_STARTUP") && summary().includes("LOW_VALUE_PROSE") && summary().includes("LOW_VALUE_AFTER_SPLIT"));
+  assert(!summary().includes("LOW_VALUE_STARTUP_OUTPUT") && !summary().includes("ASIDE.md") && !summary().includes("aside-only.ts"));
+  assert(summary().includes("USEFUL_AGENT") && summary().includes("kept.ts"), "other turns retain their tool signatures");
+  const toolTarget = (entryId) => proseOnly.data.expansionTargets.some((target) => target.source.kind === "tool" && target.source.entryId === entryId);
+  assert(toolTarget(usefulAgent), "surviving signatures keep their expansion targets");
+  assert(!toolTarget(split) && !toolTarget(call), "removed signatures have no visible expansion target");
+  await edit([" ", "f", "enter", (screen) => {
+    assert(screen.includes("LOW_VALUE_STARTUP") && !screen.includes("LOW_VALUE_PROSE"));
+  }, "enter"]);
+  const userOnly = manager.getBranch().at(-1);
+  assert.deepEqual(userOnly.data.textModes, { [first]: "user-only" });
+  assert(summary().includes("[User]: LOW_VALUE_STARTUP"));
+  assert(!summary().includes("LOW_VALUE_PROSE") && !summary().includes("LOW_VALUE_AFTER_SPLIT") && !summary().includes("LOW_VALUE_STARTUP_OUTPUT"));
+  assert.deepEqual(project().filter((m) => !isCheckpoint(m)), originalTail);
+  ctx.ui.custom = interact(["f", "enter", "enter"]); // FIRST -> LATEST
+  await ext.commands["retain-reads"].handler("", ctx);
+  assert.notEqual(manager.getLeafId(), userOnly.id);
+  assert.deepEqual(manager.getBranch().at(-1).data.textModes, userOnly.data.textModes, "read-retention revisions preserve text modes");
+  assert(!summary().includes("LOW_VALUE_STARTUP_OUTPUT"), "text-only turns still suppress selected reads");
+  manager.branch(userOnly.id);
+  const nextTextTail = manager.appendMessage(user("TEXT_MODE_NEXT_TAIL"));
+  const textCheckpoint = await compact([tail], nextTextTail);
+  assert.deepEqual(textCheckpoint.details.textModes, userOnly.data.textModes);
+  assert(textCheckpoint.summary.includes("[User]: LOW_VALUE_STARTUP") && !textCheckpoint.summary.includes("LOW_VALUE_AFTER_SPLIT"));
+  const textFile = path.join(root, "text-only-session.jsonl");
+  saveSession(manager, textFile);
+  const reopenedText = SessionManager.open(textFile), resumedText = load(factory, { current: reopenedText });
+  assert.equal(project(resumedText, reopenedText).find(isCheckpoint).content, summary());
+  await edit(["enter", "enter"]);
+  assert.equal(manager.getLeafId(), textCheckpoint.id, "reopening the picker does not reset a saved text mode");
+  manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
+  const textSummaryPrep = { previousSummary: "stale", firstKeptEntryId: nextTextTail,
+    messagesToSummarize: [manager.getEntry(tail).message], turnPrefixMessages: [],
+    fileOps: { read: new Set(["ASIDE.md"]), edited: new Set(["aside-only.ts"]), written: new Set() } };
+  await ext.handlers.session_before_compact({ preparation: textSummaryPrep, branchEntries: manager.getBranch(), reason: "manual" }, ctx);
+  assert.equal(textSummaryPrep.previousSummary, textCheckpoint.summary);
+  assert.deepEqual([...textSummaryPrep.fileOps.read], ["kept.ts"]);
+  assert.equal(textSummaryPrep.fileOps.edited.size, 0);
+  manager.branch(textCheckpoint.id);
+  await edit(["f", "f", "enter", "enter"]);
+  assert(!manager.getBranch().at(-1).data.textModes, "clearing the last text mode does not fall back to the compaction's mode");
+  assert(summary().includes("LOW_VALUE_AFTER_SPLIT") && summary().includes("LOW_VALUE_STARTUP_OUTPUT") && summary().includes("aside-only.ts"));
+  manager.branch(restoredLater.id);
+
   // A summary compaction must consume the active revision as well.
   await edit([" ", "enter", "enter"]);
   const activeRevision = manager.getBranch().at(-1);

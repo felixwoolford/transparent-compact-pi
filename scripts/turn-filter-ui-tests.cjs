@@ -47,7 +47,7 @@ module.exports = async function ({ jiti, piRoot }) {
     selection = render();
     const selectedText = selection.map(plain).join("\n");
     assert(selectedText.includes("1/2 Select"));
-    assert(selectedText.includes("[X] Pruned") && selectedText.includes("[ ] Prose") && selectedText.includes("[○] Prose+tools") && selectedText.includes("[■] Full") && selectedText.includes("[-] Locked"));
+    assert(selectedText.includes("[X] Pruned") && selectedText.includes("[ ] Prose + sig") && selectedText.includes("[○] Tools") && selectedText.includes("[■] Full") && selectedText.includes("[-] Locked"));
     const rowsStart = selection.findIndex((line) => plain(line).includes("User turns"));
     const instructionsStart = selection.findIndex((line) => plain(line).includes("Controls"));
     assert(rowsStart > 1 && instructionsStart > rowsStart + 1);

@@ -6,12 +6,16 @@ import type { TurnSpan } from "./turn-filter.js";
 import { remapExpansionAnchors } from "./context-expansion.js";
 
 export type Fidelity = "tools" | "full";
-export type TurnMode = "pruned" | "prose" | "full-prose" | Fidelity;
+export type TextMode = "user-only" | "prose-only";
+export type TurnMode = "pruned" | "prose" | "full-prose" | TextMode | Fidelity;
 export type TurnFidelities = Record<string, Fidelity>;
-export interface TurnSelection { pruned: string[]; fidelity: TurnFidelities; fullProse?: string[] }
+export type TurnTextModes = Record<string, TextMode>;
+export interface TurnSelection { pruned: string[]; fidelity: TurnFidelities; fullProse?: string[]; textModes?: TurnTextModes }
 export interface TurnSlot { turnId: string; mode: Fidelity; offset: number; marker: string }
-export const MODE_LABELS: Record<TurnMode, string> = { pruned: "PRUNED", prose: "PROSE", "full-prose": "FULL PROSE", tools: "PROSE+TOOLS", full: "FULL" };
-export const MODE_SYMBOLS: Record<TurnMode, string> = { pruned: "X", prose: " ", "full-prose": "+", tools: "○", full: "■" };
+export const MODE_LABELS: Record<TurnMode, string> = { pruned: "PRUNED", "user-only": "USER ONLY", "prose-only": "PROSE ONLY",
+  prose: "PROSE + SIG", "full-prose": "FULL PROSE", tools: "PROSE+TOOLS", full: "FULL" };
+export const MODE_SYMBOLS: Record<TurnMode, string> = { pruned: "X", "user-only": "U", "prose-only": "P",
+  prose: " ", "full-prose": "+", tools: "○", full: "■" };
 export const FIDELITY_EXPLANATION = "Selected PROSE+TOOLS/FULL turns are inserted as original context messages at their labelled positions, replacing their compacted copies. PROSE+TOOLS replaces recorded thinking blocks with [Thinking omitted]; FULL retains all recorded thinking. They are not shortened by the prose cap. Provider/model compatibility transformations still apply. Historical content and thinking are not verification of current facts.";
 export const RECOVERY_HISTORY_NOTE = "Compaction hides earlier details from your current view. The original conversation history, including recorded tool outputs and your reasoning, is preserved in the session and can be retrieved.";
 export const CHECKPOINT_EXPLANATION = `**Compacted conversation follows.** The earlier part of this conversation has been compacted into the checkpoint below. This is not the full transcript. ${RECOVERY_HISTORY_NOTE}`;
@@ -39,20 +43,21 @@ export function originalProjection(entries: SessionEntry[]) {
 
 function validateTools(messages: AgentMessage[], id: string): void {
   const pending = new Map<string, string>(), seen = new Set<string>();
+  const invalid = (reason: string) => new Error(`Turn ${id} has ${reason}; choose a compacted mode instead.`);
   for (const msg of messages) {
     if (msg.role === "assistant") {
-      if (pending.size) throw new Error(`Turn ${id} has incomplete tool-call/result groups; choose PROSE instead.`);
+      if (pending.size) throw invalid("incomplete tool-call/result groups");
       for (const block of msg.content) if (block.type === "toolCall") {
-        if (seen.has(block.id)) throw new Error(`Turn ${id} has ambiguous tool-call ids; choose PROSE instead.`);
+        if (seen.has(block.id)) throw invalid("ambiguous tool-call ids");
         seen.add(block.id); pending.set(block.id, block.name);
       }
     } else if (msg.role === "toolResult") {
       if (pending.get(msg.toolCallId) !== msg.toolName)
-        throw new Error(`Turn ${id} has an orphaned tool result (possibly from a context edit); choose PROSE instead.`);
+        throw invalid("an orphaned tool result (possibly from a context edit)");
       pending.delete(msg.toolCallId);
     }
   }
-  if (pending.size) throw new Error(`Turn ${id} has incomplete tool-call/result groups; choose PROSE instead.`);
+  if (pending.size) throw invalid("incomplete tool-call/result groups");
 }
 
 export function fidelityMessages(entries: SessionEntry[], fidelity: TurnFidelities, boundary: string): Map<string, AgentMessage[]> {
@@ -201,7 +206,7 @@ export function checkContextBudget(messages: AgentMessage[], ctx: ExtensionConte
   if (tokens + reserve > window) {
     const name = fullProse ? "Protected turn context" : "Full-fidelity context";
     const modes = fullProse ? "FULL PROSE, PROSE+TOOLS or FULL" : "PROSE+TOOLS/FULL";
-    throw new Error(`${name} needs ~${tokens.toLocaleString()} input tokens plus ${reserve.toLocaleString()} reserved tokens (window ${window.toLocaleString()}). Change ${modes} turns to PROSE or PRUNED with /filter-turns. Nothing was silently shortened.`);
+    throw new Error(`${name} needs ~${tokens.toLocaleString()} input tokens plus ${reserve.toLocaleString()} reserved tokens (window ${window.toLocaleString()}). Change ${modes} turns to a size-capped mode or PRUNED with /filter-turns. Nothing was silently shortened.`);
   }
   return tokens;
 }

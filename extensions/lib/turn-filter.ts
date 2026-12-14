@@ -1,14 +1,16 @@
 import { stripVTControlCharacters } from "node:util";
 import { matchesKey, Key, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { FILTER_MARKER } from "./checkpoint-cap.js";
+import { FILTER_MARKER, isProseLine, isUserLine } from "./checkpoint-cap.js";
 import type { SpanContent, ToolLines } from "./checkpoint-cap.js";
 import { remapExpansionAnchors } from "./context-expansion.js";
 import type { ExpansionAnchor } from "./context-expansion.js";
 export { FILTER_MARKER } from "./checkpoint-cap.js";
 export { turnOwners } from "./turn-context.js";
 import { MODE_LABELS, MODE_SYMBOLS } from "./turn-context.js";
-import type { ContextEstimate, ContextEstimator, Fidelity, TurnFidelities, TurnMode, TurnSelection } from "./turn-context.js";
+import type { ContextEstimate, ContextEstimator, Fidelity, TextMode, TurnFidelities, TurnMode, TurnSelection, TurnTextModes } from "./turn-context.js";
+
+const keepsText = (line: string, mode: TextMode) => mode === "user-only" ? isUserLine(line) : isProseLine(line);
 
 export const PREFLAG_ENTRY = "transparent-compact:aside-turn";
 export const FILTER_REVISION_ENTRY = "transparent-compact:filter-revision";
@@ -39,11 +41,11 @@ export interface TurnSpan extends SpanContent {
   readPositions?: ReadPosition[];
 }
 
-/** Drop canonical lines before capping, retaining tool-record indices exactly.
- * A turn can cross spans; its protected reads follow its single first marker.
+/** Drop canonical rows before capping, remapping tools and expansion anchors.
+ * A pruned turn can cross spans; its protected reads follow its first marker.
  */
-export function filterSpans<T extends TurnSpan>(spans: T[], excluded: Set<string>): T[] {
-  if (excluded.size === 0) return spans;
+export function filterSpans<T extends TurnSpan>(spans: T[], excluded: Set<string>, textModes: TurnTextModes = {}): T[] {
+  if (excluded.size === 0 && !Object.keys(textModes).length) return spans;
   const retained = new Map<string, string[]>();
   for (const span of spans) for (const index of span.protectedLines ?? []) {
     const owner = span.turnIds?.[index];
@@ -67,6 +69,8 @@ export function filterSpans<T extends TurnSpan>(spans: T[], excluded: Set<string
           }
         }
       } else {
+        const textMode = owner ? textModes[owner] : undefined;
+        if (textMode && !keepsText(line, textMode)) return;
         indices.set(index, lines.length);
         if (span.protectedLines?.includes(index)) protectedLines.push(lines.length);
         lines.push(line);
@@ -89,6 +93,7 @@ export interface FilterTurn {
   filtered?: boolean;
   proseTruncated?: boolean;
   fullProse?: boolean;
+  textMode?: TextMode;
   fidelity?: Fidelity;
   fidelityInfo?: (mode: Fidelity) => { tokens: number; lines: string[] };
   deferred?: boolean;
@@ -108,17 +113,21 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
     const selected = new Set(turns.filter((turn) => turn.selected).map((turn) => turn.id));
     const fidelity: TurnFidelities = Object.fromEntries(turns.filter((turn) => turn.fidelity && !selected.has(turn.id)).map((turn) => [turn.id, turn.fidelity!]));
     const fullProse = new Set(turns.filter((turn) => turn.fullProse && !selected.has(turn.id)).map((turn) => turn.id));
+    const textModes: TurnTextModes = Object.fromEntries(turns.filter((turn) => turn.textMode && !selected.has(turn.id)).map((turn) => [turn.id, turn.textMode!]));
     const hasTruncatedProse = turns.some((turn) => turn.proseTruncated);
-    const originalMode = (turn: FilterTurn): TurnMode => turn.filtered ? "pruned" : turn.fidelity ?? (turn.fullProse ? "full-prose" : "prose");
-    const modeOf = (turn: FilterTurn): TurnMode => selected.has(turn.id) ? "pruned" : fidelity[turn.id] ?? (fullProse.has(turn.id) ? "full-prose" : "prose");
-    // PROSE shares a checkpoint message, so count its text (including line breaks)
-    // without adding message framing per turn. The whole-context estimate applies the cap.
-    const proseTokens = new Map(turns.map((turn) => [turn.id,
-      Math.ceil(turn.lines.reduce((chars, line) => chars + line.length + 1, 0) / 4)]));
+    const originalMode = (turn: FilterTurn): TurnMode => turn.filtered ? "pruned" : turn.fidelity ?? turn.textMode ?? (turn.fullProse ? "full-prose" : "prose");
+    const modeOf = (turn: FilterTurn): TurnMode => selected.has(turn.id) ? "pruned" : fidelity[turn.id] ?? textModes[turn.id] ?? (fullProse.has(turn.id) ? "full-prose" : "prose");
+    const compactedLines = (turn: FilterTurn, mode: TurnMode) => mode === "user-only" || mode === "prose-only"
+      ? turn.lines.filter((line) => keepsText(line, mode)) : turn.lines;
+    // Compacted modes share a checkpoint message, so do not add framing per turn.
+    // The whole-context estimate applies the cap.
+    const textTokens = (lines: string[]) => Math.ceil(lines.reduce((chars, line) => chars + line.length + 1, 0) / 4);
+    const proseTokens = new Map(turns.map((turn) => [turn.id, textTokens(turn.lines)]));
     const tokenLabel = (turn: FilterTurn, mode: TurnMode): string => {
       if (turn.unavailable || turn.deferred) return "";
       let tokens: number | undefined;
-      try { tokens = mode === "tools" || mode === "full" ? turn.fidelityInfo?.(mode).tokens : proseTokens.get(turn.id); }
+      try { tokens = mode === "tools" || mode === "full" ? turn.fidelityInfo?.(mode).tokens
+        : mode === "prose-only" || mode === "user-only" ? textTokens(compactedLines(turn, mode)) : proseTokens.get(turn.id); }
       catch { return ""; } // An invalid saved native group must remain editable.
       if (!tokens) return "";
       return `~${tokens < 10_000 ? tokens : compactTokens.format(tokens).toLowerCase()}`;
@@ -127,10 +136,12 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
       if (mode === "pruned") selected.add(turn.id); else selected.delete(turn.id);
       if (mode === "tools" || mode === "full") fidelity[turn.id] = mode; else delete fidelity[turn.id];
       if (mode === "full-prose") fullProse.add(turn.id); else fullProse.delete(turn.id);
+      if (mode === "user-only" || mode === "prose-only") textModes[turn.id] = mode; else delete textModes[turn.id];
       refreshEstimate();
     };
     const selection = (): TurnSelection => ({ pruned: [...selected], fidelity: { ...fidelity },
-      ...(fullProse.size ? { fullProse: [...fullProse] } : {}) });
+      ...(fullProse.size ? { fullProse: [...fullProse] } : {}),
+      ...(Object.keys(textModes).length ? { textModes: { ...textModes } } : {}) });
     let notice: string | undefined;
     let disposed = false, generation = 0, queued = false, estimating = false;
     let estimated: ContextEstimate | undefined, estimateError = estimate ? "" : "Context estimator unavailable";
@@ -185,8 +196,9 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
     const rows = () => turns.flatMap((turn, index) => {
       let details: string[] = [];
       if (expanded.has(turn.id)) {
-        details = turn.lines.slice(1);
         const mode = modeOf(turn);
+        const lines = compactedLines(turn, mode);
+        details = lines[0] === turn.label ? lines.slice(1) : lines;
         if (mode === "tools" || mode === "full") {
           try { details = turn.fidelityInfo?.(mode).lines ?? details; }
           catch (error) { details = [String(error), ...details]; }
@@ -202,21 +214,25 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
       if (turn.unavailable) return { label: "Locked", color: "dim", hint: `Locked — ${turn.unavailable}` };
       if (turn.deferred) return checked
         ? { label: "Pending", color: "warning", hint: "Pending pruning — recent tail unchanged; f only toggles the flag" }
-        : { label: "PROSE", color: "success", hint: "Keep — pending exclusion cancelled" };
+        : { label: MODE_LABELS.prose, color: "success", hint: "Keep — pending exclusion cancelled" };
       const mode = modeOf(turn);
+      if (mode === "user-only" || mode === "prose-only") return { label: MODE_LABELS[mode], color: "accent",
+        hint: mode === "user-only" ? "USER ONLY — keep only the user input" : "PROSE ONLY — keep user and assistant prose, no tools" };
       if (mode === "full-prose") return { label: MODE_LABELS[mode], color: "accent", hint: "FULL PROSE — no prose trimming; tools stay as signatures" };
       if (mode === "tools" || mode === "full") return { label: MODE_LABELS[mode], color: "accent",
         hint: mode === "tools" ? "PROSE+TOOLS — complete tools; thinking markers only" : "FULL — all recorded content, including thinking" };
       if (checked) return { label: "PRUNED", color: "warning", hint: turn.filtered
-        ? "Already pruned — Space restores PROSE; f cycles modes" : "Prune — replace this whole turn with a marker" };
-      return { label: "PROSE", color: turn.filtered || turn.selected ? "success" : "text", hint: turn.filtered
-        ? "Restore — compacted prose returns to the checkpoint" : turn.selected ? "Keep — pre-flag cancelled" : "PROSE — our standard mechanical compaction" };
+        ? "Already pruned — Space restores PROSE + SIG; f cycles modes" : "Prune — replace this whole turn with a marker" };
+      return { label: MODE_LABELS.prose, color: turn.filtered || turn.selected ? "success" : "text", hint: turn.filtered
+        ? "Restore — compacted prose and tool signatures return" : turn.selected ? "Keep — pre-flag cancelled" : "PROSE + SIG — standard compaction with tool signatures" };
     };
     const changeSummary = () => {
-      let exclude = 0, restore = 0, pending = 0, keep = 0, restoredProse = 0, tools = 0, full = 0;
+      let exclude = 0, restore = 0, pending = 0, keep = 0, restoredProse = 0, userOnly = 0, proseOnly = 0, tools = 0, full = 0;
       for (const turn of turns) {
         if (turn.unavailable) continue;
         const checked = selected.has(turn.id), mode = modeOf(turn);
+        if (mode === "user-only") { if (mode !== originalMode(turn)) userOnly++; continue; }
+        if (mode === "prose-only") { if (mode !== originalMode(turn)) proseOnly++; continue; }
         if (mode === "full-prose") { if (mode !== originalMode(turn)) restoredProse++; continue; }
         if (mode === "tools") { if (mode !== originalMode(turn)) tools++; continue; }
         if (mode === "full") { if (mode !== originalMode(turn)) full++; continue; }
@@ -225,7 +241,9 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         else if (!checked && turn.filtered) restore++;
         else if (!checked && turn.selected) keep++;
       }
-      return `${exclude} pruned · ${restore} restored · ${keep} keep · ${pending} pending${restoredProse ? ` · ${restoredProse} full prose` : ""} · ${tools} tools · ${full} full`;
+      return `${exclude} pruned · ${restore} restored · ${keep} keep · ${pending} pending` +
+        `${userOnly ? ` · ${userOnly} user only` : ""}${proseOnly ? ` · ${proseOnly} prose only` : ""}` +
+        `${restoredProse ? ` · ${restoredProse} full prose` : ""} · ${tools} tools · ${full} full`;
     };
     const finish = (value: TurnSelection | undefined) => { disposed = true; generation++; signal.removeEventListener("abort", abort); done(value); };
     const abort = () => finish(undefined);
@@ -255,12 +273,12 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
         const title = review ? "Turn context · 2/2 Review" : "Turn context · 1/2 Select";
         const out = [rule(theme.fg("accent", theme.bold(title)), "top")];
         if (roomy) out.push(line(theme.fg("muted", review
-          ? "PROSE is size-capped. PROSE+TOOLS/FULL are never silently shortened."
-          : innerWidth >= 60 ? "Est. tokens (pre-cap); dimmed = PROSE if restored."
+          ? "Standard and text-only modes are size-capped."
+          : innerWidth >= 60 ? "Est. tokens (pre-cap); dimmed = PROSE + SIG if restored."
             : "Choose each whole turn's context mode.")));
         if (roomy) out.push(line(review ? theme.fg("accent", changeSummary())
-          : theme.fg("warning", "[X] Pruned") + theme.fg("muted", "  [ ] Prose  ") + theme.fg("accent", "[○] Prose+tools  [■] Full") +
-            theme.fg("dim", "  [-] Locked")));
+          : theme.fg("warning", "[X] Pruned") + theme.fg("accent", "  [U] User only  [P] Prose only") +
+            theme.fg("muted", "  [ ] Prose + sig  ") + theme.fg("accent", "[○] Tools  [■] Full") + theme.fg("dim", "  [-] Locked")));
         if (!review && hasTruncatedProse) out.push(line(theme.fg("warning", "* Truncated prose · f: Full prose")));
         const readout = sizeReadout(innerWidth);
         out.push(line(theme.fg(readout.color, readout.lines[0])));
@@ -347,8 +365,9 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
             setMode(current.turn, selected.has(current.turn.id) ? "prose" : "pruned");
             cursor = visible.findIndex((row) => row.turn.id === current.turn.id);
           } else if (current && matchesKey(data, "f") && !current.turn.unavailable) {
-            const cycle: TurnMode[] = current.turn.deferred ? ["pruned", "prose"] : current.turn.proseTruncated
-              ? ["pruned", "prose", "full-prose", "tools", "full"] : ["pruned", "prose", "tools", "full"];
+            const cycle: TurnMode[] = current.turn.deferred ? ["pruned", "prose"] : [
+              "pruned", "user-only", "prose-only", "prose", ...(current.turn.proseTruncated ? ["full-prose" as const] : []), "tools", "full",
+            ];
             const next = cycle[(cycle.indexOf(modeOf(current.turn)) + 1) % cycle.length];
             try {
               if (next === "tools" || next === "full") current.turn.fidelityInfo?.(next);
@@ -366,13 +385,14 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
                 const before = originalMode(turn);
                 const asContent = (lines: string[]): PreviewLine[] => lines.flatMap((line) => line.split("\n")).map((text) => ({ text, kind: "content" }));
                 let content: PreviewLine[];
-                if ((before === "tools" || before === "full") && (mode === "pruned" || mode === "prose" || mode === "full-prose")) {
+                if ((before === "tools" || before === "full") && mode !== "tools" && mode !== "full") {
                   let previous: string[];
                   try { previous = turn.fidelityInfo?.(before).lines ?? turn.lines; }
                   catch (error) { previous = [`Original native group unavailable: ${String(error)}`]; }
                   content = [{ text: "Current native content being removed:", kind: "note" }, ...asContent(previous)];
-                  if (mode !== "pruned") content.push({ text: mode === "prose" ? "Retained as PROSE (subject to the cap):" : "Retained as FULL PROSE:", kind: "note" }, ...asContent(turn.lines));
-                } else content = asContent(turn.deferred ? [turn.label] : mode === "tools" || mode === "full" ? turn.fidelityInfo?.(mode).lines ?? turn.lines : turn.lines);
+                  if (mode !== "pruned") content.push({ text: `Retained as ${MODE_LABELS[mode]}:`, kind: "note" }, ...asContent(compactedLines(turn, mode)));
+                } else content = asContent(turn.deferred ? [turn.label] : mode === "tools" || mode === "full"
+                  ? turn.fidelityInfo?.(mode).lines ?? turn.lines : compactedLines(turn, mode));
                 return [{ text: `${action}: turn ${turn.id} (${MODE_LABELS[before]} → ${MODE_LABELS[mode]})`, kind: "heading" },
                   ...content, { text: "", kind: "content" }];
               }),

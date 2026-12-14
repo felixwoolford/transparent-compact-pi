@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.2
+
+- Rename the default `/filter-turns` mode to **PROSE + SIG**. Add **PROSE ONLY**
+  for user and assistant text without tool signatures, and **USER ONLY** for
+  just the user's input.
+
 ## 0.14.1
 
 - Cap exceptionally large user prompts at 4,000 characters and assistant prose at 8,000   

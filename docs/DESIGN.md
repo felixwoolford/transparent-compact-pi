@@ -159,9 +159,9 @@ compaction spans. Confirmed exclusions are stored as the current `filteredTurnId
 snapshot on the compaction entry or its standalone revision, not an append-only
 union. Later verbatim checkpoints apply that branch-local selection to the original canonical spans before size
 trimming, reindexing tool display records without changing stored history.
-Read-retention choices apply independently after turn filtering; selected read
-outputs survive even when their owning turn is pruned. Restoring a turn restores
-its prose and location definitions without filesystem reads. There is no migration
+Read-retention choices apply independently of pruning; selected read outputs
+survive even when their owning turn is pruned. Restoring a turn restores its prose
+and location definitions without filesystem reads. There is no migration
 or reconstruction of saved spans without turn ownership; opaque content is not
 individually selectable.
 
@@ -211,14 +211,22 @@ relevance judgment, model call or filesystem mutation is introduced.
 
 ### Selective full-fidelity turns
 
-The picker has four standard modes: `[X] PRUNED`, `[ ] PROSE`, `[○] PROSE+TOOLS`,
-and `[■] FULL`. A `*` marks a turn with truncated prose in the saved checkpoint,
-or one that would hit a per-message limit in PROSE. These editable turns also
-have `[+] FULL PROSE`. `[-] LOCKED` is an independent availability state. Space
-switches any kept mode to PRUNED, or PRUNED to PROSE. `f` cycles the available
-modes; for pending recent-tail pre-flags it only toggles PRUNED/PROSE. Both controls
-act on the whole owning user turn. Expansion and confirmation preview show the
-chosen representation; preview also estimates token growth.
+The picker cycles `[X] PRUNED`, `[U] USER ONLY`, `[P] PROSE ONLY`,
+`[ ] PROSE + SIG` (the default), `[○] PROSE+TOOLS`, and `[■] FULL` with `f`.
+A `*` marks a turn with truncated prose in the saved checkpoint or one that
+would hit a per-message limit in the default mode. These editable turns also
+have `[+] FULL PROSE` between PROSE + SIG and PROSE+TOOLS. `[-] LOCKED` is an
+independent availability state. Space switches any kept mode to PRUNED, or
+PRUNED to PROSE + SIG. Pending recent-tail pre-flags can only toggle pruning.
+Both controls act on the whole owning user turn. Expansion and confirmation
+preview show the chosen representation and estimate token changes.
+
+`textModes` is an optional map of raw user IDs to `user-only` or `prose-only`.
+USER ONLY keeps only the user row; PROSE ONLY also keeps assistant prose across
+all spans of the turn. Both omit tool signatures and other non-prose rows,
+including inline retained read copies, without altering canonical spans or read
+retention preferences. Both are subject to the ordinary size limits. The saved
+checkpoint remains plain text; older sessions with no map keep their behavior.
 
 `fullProseTurnIds` is an optional list of raw user IDs, separate from native
 `fidelity`. FULL PROSE protects user and assistant prose rows from both the
@@ -228,9 +236,9 @@ projection format; older checkpoints without this field have no protected prose.
 
 The compaction/revision stores a `fidelity` map of raw user IDs to `tools`/`full`
 and generated `slots`, never another copy of raw payloads. PRUNED continues to use
-`filteredTurnIds`; absent fidelity means PROSE. Before capping, every compacted copy
-of a selected native turn is replaced by a single generated slot, even across
-multiple canonical spans. Slots are structurally protected from trimming. Generated
+`filteredTurnIds`. With no override, a turn stays at PROSE + SIG. Before capping,
+every compacted copy of a selected native turn is replaced by a single generated
+slot, even across multiple canonical spans. Slots are structurally protected from trimming. Generated
 random markers are resolved to checked UTF-16 offsets in the final checkpoint;
 request projection never interprets historical text as a managed placeholder.
 
@@ -246,7 +254,7 @@ compatibility transformations still apply, including cross-model reasoning and
 non-vision image handling; no unavailable reasoning or nested outputs are invented.
 
 Native turns replace their compacted prose and retained-read duplicates, not the
-canonical source data. PROSE restoration makes separately selected reads visible
+canonical source data. Restoring PROSE + SIG makes separately selected reads visible
 at their original read positions again. Mode choices inherit through
 reload/resume, tree navigation and later verbatim compactions; explicit fidelity
 choices also override aside pre-flags. An empty revision clears old fidelity rather
@@ -254,9 +262,9 @@ than falling back to the source checkpoint's map. Explicit summary compaction ge
 expanded historical text as its previous summary and may summarize it normally.
 
 Native message token estimates count as fixed overhead in the character cap.
-Standard PROSE remains trimmable. For native turns and FULL PROSE, independent
-context-window checks run before saving and after system restoration on each
-actual request, with output/framing headroom. They use
+PROSE + SIG and both text-only modes remain trimmable. For native turns and FULL
+PROSE, independent context-window checks run before saving and after system
+restoration on each actual request, with output/framing headroom. They use
 Pi's token estimates, not a provider tokenizer. Oversized updates save no revision;
 subsequent budget/projection failures explicitly abort the active operation (a hook
 exception alone is not a cancellation gate). Existing full-fidelity content is never
@@ -268,10 +276,11 @@ include native expansions and are checked separately.
 ### Live context size preview
 
 The selection list shows approximate input tokens for each kept, editable turn
-at its selected fidelity. PROSE counts the turn's compacted text (including
-selected inline reads) before the size cap and without shared checkpoint framing.
+at its selected fidelity. The compacted modes count the selected rows (including
+inline reads in PROSE + SIG) before the size cap and without shared checkpoint framing.
 PROSE+TOOLS and FULL count their native messages. PRUNED dims the estimate for
-restoring PROSE; separately retained reads can still contribute to the overall total.
+restoring PROSE + SIG; separately retained reads can still contribute to the
+overall total.
 
 Selection and review share a live whole-context estimate: input tokens/context
 window, percentage, net delta from saved input, and headroom after the same output
@@ -367,6 +376,7 @@ episode grouping/selection still uses call order.
 Retention survives turn pruning: protected read rows from a pruned turn, including
 later-span rows, move directly after its single first marker, with
 `filtered-turn="true"`. Restoration returns them to their original positions.
+Text-only modes suppress those copies while preserving retention settings.
 Native expansion preserves protection on other turns' reads. An unplaceable selected
 read (such as one covered only by an opaque model summary) rejects the rebuild rather
 than silently dropping or moving it to an invented location. OFF does not remove
