@@ -23,6 +23,7 @@ const assistant = (content, stopReason = "stop") => ({ role: "assistant", conten
 const toolCall = (name, args, id = name) => ({ type: "toolCall", id, name, arguments: args });
 const text = (value) => ({ type: "text", text: value });
 const response = (content, stopReason = "stop") => assistant(content, stopReason);
+const lookupStream = (respond) => (...args) => ({ result: async () => respond(...args) });
 const toolText = (result) => result.content.map((b) => b.text ?? "").join("");
 
 function load(factory, sessionRef) {
@@ -32,6 +33,7 @@ function load(factory, sessionRef) {
     registerTool: (tool) => { tools[tool.name] = tool; },
     registerCommand: (name, command) => { commands[name] = command; },
     getSettings: () => sessionRef?.settings ?? {},
+    getThinkingLevel: () => sessionRef?.thinkingLevel ?? "off",
     getActiveTools: () => Object.keys(tools),
     getAllTools: () => Object.values(tools),
     appendEntry: (type, data) => {
@@ -108,7 +110,7 @@ async function search(ext, ctx, calls, verify = () => {}) {
   let count = 0;
   const signal = new AbortController().signal;
   const c = { ...ctx, modelRegistry: {
-    complete: async (selectedModel, context, options) => {
+    streamSimple: lookupStream((selectedModel, context, options) => {
       assert.equal(selectedModel, ctx.model);
       assert.equal(options.signal, signal);
       assert(!Object.hasOwn(options, "cacheRetention"), "provider caching defaults are not overridden");
@@ -127,7 +129,7 @@ async function search(ext, ctx, calls, verify = () => {}) {
       assert.equal(results.length, calls.length);
       verify(results.map(toolText));
       return response([text("Verified findings with ENTRY citations.")]);
-    },
+    }),
   } };
   const result = await ext.tools.context_lookup.execute("lookup", { question: "Recover the exact old evidence." }, signal, undefined, c);
   assert.equal(toolText(result), "Verified findings with ENTRY citations.");
@@ -436,7 +438,7 @@ async function main() {
     const ext = load(factory);
     const settingsHelpers = await require("./scripts/settings-test-helpers.cjs")(jiti, __dirname);
     const lookupTests = require("./scripts/lookup-tests.cjs");
-    const helpers = { ...settingsHelpers, ext, SessionManager, root, fixture, makeContext, assistant, text, toolCall, toolText, search, searchTool, saveSession, output, thinking, argumentsText, user };
+    const helpers = { ...settingsHelpers, ext, SessionManager, root, fixture, makeContext, assistant, text, toolCall, toolText, lookupStream, search, searchTool, saveSession, output, thinking, argumentsText, user };
     if (mode === "lookupturns") {
       await require("./scripts/lookup-budget-tests.cjs")({ ...helpers, expected: Number(process.argv[4]) });
       return;
@@ -652,17 +654,18 @@ async function main() {
     aborted.abort();
     assert.equal(toolText(await invoke(ctx, aborted.signal)), "(lookup subagent aborted)");
     for (const stopReason of ["aborted", "error"]) {
-      const c = { ...ctx, modelRegistry: { complete: async () => ({ ...response([], stopReason), errorMessage: "stub failure" }) } };
+      const c = { ...ctx, modelRegistry: { streamSimple: lookupStream(() => ({ ...response([], stopReason), errorMessage: "stub failure" })) } };
       assert(toolText(await invoke(c)).includes(stopReason === "aborted" ? "aborted" : "stub failure"));
     }
-    const thrown = { ...ctx, modelRegistry: { complete: async () => { throw new Error("provider unavailable"); } } };
+    const thrown = { ...ctx, modelRegistry: { streamSimple: lookupStream(() => { throw new Error("provider unavailable"); }) } };
     assert.equal(toolText(await invoke(thrown)), "context_lookup failed: provider unavailable");
     for (const writeupMode of ["success", "throw", "empty", "aborted", "error", "long"]) {
       const failWriteup = ["throw", "empty", "aborted", "error"].includes(writeupMode);
       let count = 0;
       let sessionId;
-      const c = { ...ctx, modelRegistry: { complete: async (_model, context, options) => {
+      const streamSimple = lookupStream((_model, context, options) => {
         count++;
+        assert.equal(options.reasoning, "high", "search and write-up inherit the session thinking level");
         if (!sessionId) sessionId = options.sessionId;
         assert.equal(options.sessionId, sessionId, "subagent cache/session identity stays stable");
         assert(!Object.hasOwn(options, "cacheRetention"), "write-up and search calls use provider caching defaults");
@@ -676,7 +679,8 @@ async function main() {
         if (writeupMode === "empty") return response([]);
         if (writeupMode === "aborted" || writeupMode === "error") return response([], writeupMode);
         return response([text("Final partial findings" + (writeupMode === "long" ? "x".repeat(20000) : ""))]);
-      } } };
+      });
+      const c = { ...ctx, model: { ...ctx.model, reasoning: true }, thinkingLevel: "high", modelRegistry: { streamSimple } };
       const result = toolText(await invoke(c));
       assert.equal(count, 3);
       assert(result.includes("2-turn limit"));

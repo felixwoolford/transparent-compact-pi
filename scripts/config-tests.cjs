@@ -143,12 +143,16 @@ module.exports = async function configTests(h) {
     delete process.env.MECH_COMPACT_LOOKUP_MAX_CALLS;
 
     console.log("== Configured lookup model selection, override, and unresolved-model fallback ==");
-    const selectedModel = { provider: "configured", id: "model/id" };
+    const selectedModel = { provider: "configured", id: "model/id", reasoning: true };
     const modelRun = make({ transparentCompact: { lookupModel: "configured/model/id" } });
-    let selected;
-    const ctx = { ...modelRun.ctx, modelRegistry: {
+    let selected, reasoning;
+    const ctx = { ...modelRun.ctx, thinkingLevel: "xhigh", modelRegistry: {
       find: (provider, id) => provider === selectedModel.provider && id === selectedModel.id ? selectedModel : undefined,
-      complete: async (model) => { selected = model; return assistant([text("Found evidence.")]); },
+      streamSimple: h.lookupStream((model, _context, options) => {
+        selected = model;
+        reasoning = options.reasoning;
+        return assistant([text("Found evidence.")]);
+      }),
     } };
     const invoke = async () => {
       const result = await modelRun.ext.tools.context_lookup.execute("config-model", { question: "Earlier evidence?" }, undefined, undefined, ctx);
@@ -156,10 +160,18 @@ module.exports = async function configTests(h) {
       return selected;
     };
     assert.equal(await invoke(), selectedModel);
+    assert.equal(reasoning, "high", "unsupported session level is clamped to the lookup model");
+    ctx.thinkingLevel = "off";
+    await invoke();
+    assert.equal(reasoning, undefined, "thinking can be switched off between lookups");
+    delete ctx.thinkingLevel;
+    modelRun.ref.thinkingLevel = "low";
     process.env.MECH_COMPACT_LOOKUP_MODEL = "missing/model";
     assert.equal(await invoke(), ctx.model, "unresolved environment model falls back to the session model");
+    assert.equal(reasoning, undefined, "non-reasoning models do not receive a reasoning level");
     process.env.MECH_COMPACT_LOOKUP_MODEL = " ";
     assert.equal(await invoke(), selectedModel, "empty override leaves the configured model intact");
+    assert.equal(reasoning, "low", "the configured model inherits the current session level");
     delete process.env.MECH_COMPACT_LOOKUP_MODEL;
     modelRun.ref.settings = { transparentCompact: { lookupModel: "missing/model" } };
     assert.equal(await invoke(), ctx.model, "unresolved configured model falls back to the session model");

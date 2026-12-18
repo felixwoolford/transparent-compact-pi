@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.3
+
+- Fix `context_lookup` so the subagent inherits the main agent’s current thinking
+  level for both searches and the final write-up. If the lookup model doesn’t
+  support that level, Pi selects a supported one.
+
 ## 0.14.2
 
 - Rename the default `/filter-turns` mode to **PROSE + SIG**. Add **PROSE ONLY**

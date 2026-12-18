@@ -24,7 +24,7 @@ module.exports = async function lookupPagingTests(h) {
     let calls = 0;
     const branchLength = manager.getBranch().length;
     const result = await ext.tools.context_lookup.execute("paging-budget", { question: "Recover the needed historical evidence" }, undefined, undefined, {
-      ...ctx, modelRegistry: { complete: async (_model, context) => script(++calls, context) },
+      ...ctx, modelRegistry: { streamSimple: h.lookupStream((_model, context) => script(++calls, context)) },
     });
     assert.equal(result.details, undefined, "no telemetry or trace is added to results");
     assert.equal(manager.getBranch().length, branchLength, "subagent paging admission is ephemeral, not persisted");

@@ -472,6 +472,10 @@ copy, or cleanup is needed. Individual results and the final answer have size
 limits. Follow pages only when omitted content is needed, not to exhaust every
 match or entry.
 
+Each lookup takes the main agent's current thinking level at the start of the
+call. Pi clamps it to the selected lookup model's supported levels and translates
+it for the provider on every search turn and the final write-up.
+
 The default substantive search budget is 25 turns. Valid continuation-only turns
 do not spend it; new queries, changed parameters, or replayed cursors do. A separate
 ceiling caps all search-phase model calls at three times the configured turn budget

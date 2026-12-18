@@ -46,13 +46,7 @@ module.exports = async function runtimeLookupTests(h) {
     runtime.getAuth = async () => ({ auth: { apiKey: "test-only-no-network" } });
     let subagentCalls = 0;
     const lookupSessionIds = [];
-    runtime.complete = async (_model, _context, options) => {
-      assert(!Object.hasOwn(options, "cacheRetention"));
-      assert.notEqual(options.sessionId, manager.getSessionId());
-      lookupSessionIds.push(options.sessionId);
-      subagentCalls++;
-      return assistant([text("Runtime findings.")]);
-    };
+    const thinkingLevel = sequential ? "medium" : "off";
     const lookup = (id) => toolCall("context_lookup", { question: "Recover prior evidence" }, id);
     const expand = (id) => toolCall("context_expand", { text: "prior evidence" }, id);
     const work = (id) => toolCall("ordinary_work", {}, id);
@@ -68,18 +62,25 @@ module.exports = async function runtimeLookupTests(h) {
       assistant([text("Done.")]),
     ];
     let turns = 0;
-    runtime.streamSimple = () => {
-      const message = scripted[turns++];
+    runtime.streamSimple = (_model, _context, options) => {
+      const lookupCall = options.sessionId !== manager.getSessionId();
+      if (lookupCall) {
+        assert(!Object.hasOwn(options, "cacheRetention"));
+        assert.equal(options.reasoning, thinkingLevel === "off" ? undefined : thinkingLevel);
+        lookupSessionIds.push(options.sessionId);
+        subagentCalls++;
+      }
+      const message = lookupCall ? assistant([text("Runtime findings.")]) : scripted[turns++];
       assert(message, "unexpected extra model turn");
       const stream = new AssistantMessageEventStream();
       stream.push({ type: "done", reason: message.stopReason, message });
       stream.end(message);
       return stream;
     };
-    const model = { id: "stub-model", provider: "stub", api: "test", name: "Test model", baseUrl: "http://127.0.0.1:1/never", reasoning: false, input: ["text"], contextWindow: 100000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+    const model = { id: "stub-model", provider: "stub", api: "test", name: "Test model", baseUrl: "http://127.0.0.1:1/never", reasoning: true, input: ["text"], contextWindow: 100000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
     const { session } = await createAgentSession({
       cwd: root, agentDir: root, modelRuntime: runtime, model, resourceLoader: loader,
-      sessionManager: manager, tools: ["context_lookup", "context_expand", "ordinary_work"], thinkingLevel: "off",
+      sessionManager: manager, tools: ["context_lookup", "context_expand", "ordinary_work"], thinkingLevel,
       customTools: [{ name: "ordinary_work", label: "Ordinary work", description: "Test-only recovery boundary", parameters: Type.Object({}),
         execute: async () => ({ content: [text("Ordinary work done")], details: undefined }),
       }],

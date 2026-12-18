@@ -250,11 +250,11 @@ module.exports = async function settingsMenuTests(h) {
   let calls = 0;
   const selectedModel = { provider: "selected", id: "model" };
   const registry = { find: (provider, id) => provider === "selected" && id === "model" ? selectedModel : undefined,
-    complete: async (model) => {
+    streamSimple: h.lookupStream((model) => {
       assert.equal(model, selectedModel);
       return ++calls <= 4 ? h.assistant([h.toolCall("grep", { pattern: "SEARCH_TARGET", before: 0, after: 0 }, `query-${calls}`)], "toolUse")
         : h.assistant([h.text("Partial evidence")]);
-    } };
+    }) };
   const findings = await lookupExt.tools.context_lookup.execute("settings-lookup", { question: "Recover earlier evidence" }, undefined, undefined,
     { ...lookupCtx, modelRegistry: registry });
   assert.equal(calls, 5); assert(h.toolText(findings).includes("4-turn limit"));

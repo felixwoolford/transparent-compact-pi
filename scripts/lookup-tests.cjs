@@ -24,10 +24,10 @@ module.exports.limitTests = async function limitTests(h) {
   const manager = SessionManager.inMemory(root);
   const request = manager.appendMessage(user("Long task with several recovery needs"));
   let modelCalls = 0;
-  const ctx = { ...makeContext(manager, root), modelRegistry: { complete: async () => {
+  const ctx = { ...makeContext(manager, root), modelRegistry: { streamSimple: h.lookupStream(() => {
     modelCalls++;
     return assistant([text("Normal findings.")]);
-  } } };
+  }) } };
   const invoke = async (c = ctx) => {
     const id = `lookup-${modelCalls}-${c.sessionManager.getBranch().length}`;
     c.sessionManager.appendMessage(assistant([text("Not found yet, let me check again."), { type: "thinking", thinking: "A lookup would help" }, toolCall("context_lookup", { question: "Recover evidence" }, id)], "toolUse"));

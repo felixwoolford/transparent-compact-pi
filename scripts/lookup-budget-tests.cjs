@@ -11,7 +11,7 @@ module.exports = async function lookupBudgetTests(h) {
   const run = async (script) => {
     let calls = 0;
     const result = await ext.tools.context_lookup.execute("budget-query", { question: "Recover earlier evidence" }, undefined, undefined, {
-      ...ctx, modelRegistry: { complete: async (_model, context) => script(++calls, context) },
+      ...ctx, modelRegistry: { streamSimple: h.lookupStream((_model, context) => script(++calls, context)) },
     });
     return { answer: toolText(result), calls };
   };

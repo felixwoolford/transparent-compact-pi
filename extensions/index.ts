@@ -28,9 +28,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { homedir } from "node:os";
 import { Type } from "typebox";
-import { contentText, normalizeContext, uuidv7 } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, contentText, normalizeContext, uuidv7 } from "@earendil-works/pi-ai";
 import type { Message as AiMessage, Model, Tool as AiTool } from "@earendil-works/pi-ai";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { capSpans, isProseLine, limitProseLines, renderToolLine, renderToolStub, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
@@ -1344,6 +1344,7 @@ async function runLookupSubagent(opts: {
   question: string;
   transcripts: Transcript[];
   model: Model;
+  thinkingLevel: ThinkingLevel;
   registry: ModelRegistry;
   lookupTurns: number;
   signal: AbortSignal | undefined;
@@ -1404,7 +1405,16 @@ async function runLookupSubagent(opts: {
     }
   };
 
+  // The lookup model can differ from the session model. Use Pi's provider-neutral
+  // reasoning translation for both the search and the tool-free write-up.
+  const level = clampThinkingLevel(opts.model, opts.thinkingLevel);
   const sessionId = uuidv7();
+  const complete = (tools?: AiTool[]) => opts.registry.streamSimple(
+    opts.model,
+    normalizeContext({ systemPrompt: LOOKUP_SYSTEM_PROMPT, messages, tools }),
+    { signal: opts.signal, sessionId, maxTokens: 4096, reasoning: level === "off" ? undefined : level },
+  ).result();
+
   // Continuations do not spend the substantive-search budget, but still cost
   // inference. Bound ALL search-phase model calls, plus one final write-up.
   const maxModelCalls = Math.min(Number.MAX_SAFE_INTEGER, opts.lookupTurns * 3);
@@ -1421,11 +1431,7 @@ async function runLookupSubagent(opts: {
         pagingOnlyNotified = true;
       }
     }
-    const resp = await opts.registry.complete(
-      opts.model,
-      normalizeContext({ systemPrompt: LOOKUP_SYSTEM_PROMPT, messages, tools }),
-      { signal: opts.signal, sessionId, maxTokens: 4096 },
-    );
+    const resp = await complete(tools);
     if (resp.stopReason === "aborted") return "(lookup subagent aborted)";
     if (resp.stopReason === "error") return `(lookup subagent error: ${resp.errorMessage ?? "unknown"})`;
 
@@ -1473,11 +1479,7 @@ async function runLookupSubagent(opts: {
   const marker = `[subagent reached the ${limit}; this is its write-up of partial findings]`;
   let writeupError = "";
   try {
-    const resp = await opts.registry.complete(
-      opts.model,
-      normalizeContext({ systemPrompt: LOOKUP_SYSTEM_PROMPT, messages }),
-      { signal: opts.signal, sessionId, maxTokens: 4096 },
-    );
+    const resp = await complete();
     const text = resp.stopReason === "aborted" || resp.stopReason === "error" ? "" : contentText(resp.content);
     if (text) return lookupPartialFindings(text, marker);
   } catch (err) {
@@ -2126,7 +2128,10 @@ export default function (pi: ExtensionAPI) {
         const transcript = sessionTranscript(ctx);
         if (transcript.index.length === 0)
           return { content: [{ type: "text", text: "No entries found on the session branch." }], details: undefined };
-        const answer = await runLookupSubagent({ question: params.question, transcripts: [transcript], model, registry: ctx.modelRegistry, lookupTurns: cfg.lookupTurns, signal });
+        const answer = await runLookupSubagent({
+          question: params.question, transcripts: [transcript], model, registry: ctx.modelRegistry,
+          thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(), lookupTurns: cfg.lookupTurns, signal,
+        });
         return { content: [{ type: "text", text: answer }], details: undefined };
       } catch (err) {
         return { content: [{ type: "text", text: `context_lookup failed: ${errMsg(err)}` }], details: undefined };
