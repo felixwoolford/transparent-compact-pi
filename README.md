@@ -8,9 +8,9 @@ The user can also [selectively manipulate which turns to hold in the current con
 
 This extension is aimed at addressing two main issues that other compaction techniques face, which are especially exacerbated in agents running on lightweight and local LLMs: 
 - Model summaries such as Pi's default method can lead to degradation and confabulation of details that can cause confident blunders.
-- Mechanical compression (i.e. no model call) + retrieval systems like `pi-vcc` can be effective when the agent knows what to look for, but omitting session structure from the retained context can make the actual use of retrieval less reliable.
+- Mechanical compression (i.e. no model call) + retrieval systems can be effective when the agent knows what to look for, but omitting session structure from the retained context can make the actual use of retrieval less reliable.
 
-`transparent-compact` is also a mechanical compression + retrieval system, but its design keeps manipulation of conversation text to a minimum and maximises the agent's awareness of its own compacted state, with the aim of avoiding confabulation and encouraging accurate retrieval of historical details. [This study](https://arxiv.org/abs/2610.20116) found that a minimal approach outperformed more complex techniques with lightweight models and was at least as effective with frontier models.
+`transparent-compact` is also a mechanical compression + retrieval system, but its design keeps manipulation of conversation text to a minimum and maximises the agent's awareness of its own compacted state, with the aim of avoiding confabulation and encouraging accurate retrieval of historical details. [This study](https://arxiv.org/abs/2610.20116) found that this approach performed particular well with lightweight models and with frontier models as well.
 
 The verbatim compaction system plays particularly nicely with manual pruning of the context. This allows you to decide which parts of the session remain important to the current work, without having to commit to a particular branching point with /tree or decide at the time of the prompt with something like claude's /btw.
 
@@ -218,9 +218,10 @@ For debugging, use `/export-checkpoint [path]` to save the current checkpoint as
 This exports the saved text, including confirmed filtering and read-retention edits, without rebuilding or changing context. Recent messages and separately reinserted PROSE+TOOLS/FULL messages are not included.
 
 ### Tests and benchmarks
-I have done two studies using this compaction method:
+I have done three studies using this compaction method:
  - [A report on a set of benchmarks (arXiv)](https://arxiv.org/abs/2610.20116)
  - [A case study on how compaction affects task continuity across compaction events (arXiv)](https://arxiv.org/abs/2611.38421)
+ - [Plots from an upcoming paper (AI generated from my data, not well explained yet)](https://github.com/felixwoolford/transparent-compact-pi/blob/master/docs/figure_atlas.pdf).
 
 I recently noticed that someone else ran a benchmark independently and [transparent-compact-pi came out on top (scrugo.com).](https://scrugo.com/reviews/memory-management-for-local-qwen-27b-pi-blackhole-pi-vcc-pi-protokoll-billion-context-or-transparent)
 
