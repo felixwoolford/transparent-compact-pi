@@ -234,3 +234,5 @@ Lookups using the session model can disrupt the main session's prompt cache. For
 ### License
 
 [MIT](LICENSE).
+
+Research figures associated with this repository, including those shared elsewhere with a reference to this repository, are licensed separately under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit Felix Woolford and cite the relevant study when reusing them.
