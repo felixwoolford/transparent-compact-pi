@@ -18,6 +18,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
       for (const line of lines) assert(visibleWidth(line) <= width);
       return lines.join("\n");
     };
+    component.handleInput("z"); // These replay scenarios address individual turns across compactions.
     render();
     for (const action of actions) {
       if (typeof action === "function") action(render());
@@ -74,9 +75,29 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const ordinary = (await run([split, u2, a2, u3, a3, r3], tail)).compaction;
   persist(ordinary);
   const before = JSON.stringify(manager.getBranch());
-  ctx.ui.custom = interact(["f", "f", "esc"]);
+  // Reader fidelity follows the *draft* for each turn, not the saved mode.
+  // Capture frames for assertions outside the command's UI error handler.
+  const frames = {};
+  const capture = (name) => (screen) => { frames[name] = screen; };
+  ctx.ui.custom = interact([
+    "e", "d", capture("pruned"), "esc", "f", "e", "d", capture("userOnly"), "esc", "f", "e", "d", capture("textOnly"), "esc",
+    "f", "e", "d", "f", capture("tools"), "end", "up", "up", "right", capture("openedRead"),
+    "down", "down", "x", capture("prunedInsideRead"), " ", "f", "f", capture("full"), "down", "down", "right", capture("openedThinking"), "enter",
+    "z", "e", "d", "end", capture("mixed"), "esc", "esc", "y",
+  ]);
   await ext.commands["filter-turns"].handler("", ctx);
-  assert.equal(JSON.stringify(manager.getBranch()), before, "cancelled mode changes are atomic");
+  for (const screen of [frames.pruned, frames.userOnly, frames.textOnly]) {
+    assert(screen.includes("TOOLS_PROSE") && screen.includes("TOOLS_FINAL") && screen.includes("STARTUP.md"));
+    assert(!/OUTPUT_START|ARGUMENT_START|TOOLS_THINKING_SECRET/.test(screen));
+  }
+  assert(frames.tools.includes("TOOLS_FINAL") && !/OUTPUT_START|ARGUMENT_START|TOOLS_THINKING_SECRET/.test(frames.tools));
+  assert(frames.openedRead.includes("OUTPUT_START") && !frames.openedRead.includes("ARGUMENT_START"));
+  assert(frames.prunedInsideRead.includes("PRUNED") && frames.prunedInsideRead.includes("TOOLS_FINAL") && !frames.prunedInsideRead.includes("OUTPUT_START"),
+    "pruning while deep in a native payload returns to the owning turn without a stale offset");
+  assert(!frames.full.includes("TOOLS_THINKING_SECRET") && frames.openedThinking.includes("TOOLS_THINKING_SECRET"));
+  assert(frames.mixed.includes("PROSE_BETWEEN_NATIVE_TURNS") && frames.mixed.includes("full.ts"));
+  assert(!/ARGUMENT_START|OUTPUT_START|FULL_RESULT|iVBORw0KGgo|STALE_MANAGED_CHECKLIST/.test(frames.mixed));
+  assert.equal(JSON.stringify(manager.getBranch()), before, "cancelled mode changes and inspection are atomic");
   ctx.ui.custom = interact([
     "right", "down", "f", "f", "f", "f", // The pre-flag starts pruned; select tools via a child.
     (screen) => assert(screen.includes("[○]") && screen.includes("PROSE+TOOLS") && screen.includes("[Thinking omitted]")), "left", "down", "down", "f", "f",
@@ -95,9 +116,21 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert(!c.summary.includes("TOOLS_PROSE") && !c.summary.includes("ARGUMENT_END") && !c.summary.includes("OUTPUT_END"), "raw content is not duplicated in the checkpoint");
   assert(!c.summary.includes("FULL_THINKING_PRESENT"));
   assert(!c.summary.includes("historical read output retained in a full-fidelity turn"), "native content is not catalogued in per-file annotations");
-  assert.equal(JSON.stringify(manager.getBranch().slice(0, -1)), before, "only a revision is appended");
+  const restorePoint = manager.getBranch().findLast((e) => e.customType === "transparent-compact:restore-point");
+  assert.equal(JSON.stringify(manager.getBranch(restorePoint.parentId)), before, "fidelity edits leave the prior branch intact");
+  assert(manager.getLabel(restorePoint.id).includes("2 turns"), "changing fidelity and clearing a flag counts the same turn once");
   const checkpointId = selection.id;
   const source = JSON.stringify(manager.getBranch());
+  ctx.ui.custom = interact(["c", capture("nativeSlot"), "x", capture("prunedSlot"), " ", capture("restoredSlot"),
+    "]", "]", capture("lastSlot"), "esc", "esc"]);
+  await ext.commands["filter-turns"].handler("", ctx);
+  for (const screen of [frames.nativeSlot, frames.restoredSlot]) {
+    assert(screen.includes(`[Full-fidelity turn ${u1}: PROSE+TOOLS`));
+    assert(!/TOOLS_PROSE|OUTPUT_START|ARGUMENT_START|TOOLS_THINKING_SECRET/.test(screen));
+  }
+  assert(frames.prunedSlot.includes("Turn 1 · PRUNED") && !frames.prunedSlot.includes(`[Full-fidelity turn ${u1}:`));
+  assert(frames.lastSlot.includes(`[Full-fidelity turn ${u3}: FULL`) && !frames.lastSlot.includes("FULL_THINKING_PRESENT"));
+  assert.equal(JSON.stringify(manager.getBranch()), source, "previewing slots never replaces saved placements");
   const messages = project(), json = JSON.stringify(messages);
   assert(json.includes("ARGUMENT_END") && json.includes("OUTPUT_END") && json.includes("FULL_RESULT"));
   assert(!json.includes("TOOLS_THINKING_SECRET") && json.includes("[Thinking omitted]"));
@@ -155,6 +188,27 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const replaced = JSON.stringify(project());
   assert(replaced.includes("EXPLICIT_REPLACEMENT_OUTPUT") && !replaced.includes("OUTPUT_END"));
   const replacementHead = manager.getLeafId();
+  manager.appendContextEdit(a2, null);
+  manager.appendContextEdit(u2, { content: "REPLACED_USER" });
+  ctx.ui.custom = interact(["e", "d", "end", "up", "up", "right", capture("editedRead"), "esc", "down", "e", "d", capture("editedProse"), "esc", "esc"]);
+  await ext.commands["filter-turns"].handler("", ctx);
+  assert(frames.editedRead.includes("EXPLICIT_REPLACEMENT_OUTPUT") && !frames.editedRead.includes("OUTPUT_START"));
+  assert(frames.editedProse.includes("REPLACED_USER") && !/USER_PROSE|PROSE_BETWEEN_NATIVE_TURNS/.test(frames.editedProse));
+  manager.appendContextEdit(capTail, { content: [text("NEW_TAIL_PROMPT")] });
+  manager.appendContextEdit(split, { content: "NEW_ASSISTANT_REPLY" });
+  manager.appendContextEdit(u3, null);
+  manager.appendContextEdit(a3, { content: [toolCall("edit", { path: "revised.ts", newText: "PRIVATE_PAYLOAD" }, "native-edit")] });
+  const absent = ["USER_PROSE", "PROSE_BETWEEN_NATIVE_TURNS", "CAP_RECENT_TAIL", "TOOLS_FINAL", "EXPLICIT_REPLACEMENT_OUTPUT",
+    "USER_FULL", "full.ts", "PRIVATE_PAYLOAD"];
+  const visible = ["REPLACED_USER", "NEW_ASSISTANT_REPLY", "NEW_TAIL_PROMPT", "edit revised.ts"];
+  ctx.ui.custom = interact([...absent, ...visible].flatMap((word) => ["/", word, capture(word), "esc"]).concat("esc"));
+  await ext.commands["filter-turns"].handler("", ctx);
+  for (const word of absent) assert(frames[word].includes("No matches"), `never index stale or omitted prose or tool outputs: ${word}`);
+  for (const word of visible) {
+    assert(frames[word].includes("Matching turns · 1/1"), `find projected text: ${word}`);
+    assert(!absent.some((old) => frames[word].includes(old)), "the matching prompt footer also respects replacements");
+  }
+  manager.branch(replacementHead);
   manager.appendContextEdit(r1, null);
   assert.throws(() => project(), /incomplete tool-call/);
   assert.equal(aborts, 3);

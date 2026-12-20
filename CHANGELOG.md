@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.16.0
+
+- **Removed `/compact-filtered`.** Run `/compact` to create a checkpoint,
+  then `/filter-turns` to edit it. If you already have a checkpoint, use
+  `/filter-turns` directly.
+- **Removed `/filter-later`.** Use `/fl <message>` to flag a turn for pruning.
+  Existing flags and checkpoints are unchanged.
+- Overhauled manual turn filtering UI. `/filter-turns` now opens full-screen
+  with turns grouped by compaction.
+  Edit a whole group or press `v` to mark a range. Bulk edits skip locked turns.
+- Press `/` to search prompts, assistant prose and file paths, even inside
+  collapsed groups. Use `n` and `N` to revisit matches.
+- Press `e` to open the reader and adjust pruning or fidelity with a live
+  token estimate. Groups and ranges open in Input view (`i`) for skimming prompts;
+  individual turns open in Detailed view. Review changes before saving.
+- Press `c` in the picker to preview the entire draft checkpoint with size
+  limits applied, colour-coded turn boundaries and a line counter. Use `/` to
+  search the preview, `x` to prune the focused turn or Space to restore it.
+  Press `v` to measure a range of lines. `c` jumps to the focused turn or the
+  first visible turn of a compaction. `e` opens a turn even from its pruning marker.
+- Undo with `u` or Ctrl-Z and redo with Ctrl-R or Ctrl-Y. Bulk edits take one
+  step. `•` marks edits; `,` and `.` jump to the previous or next edited turn.
+- Press `t` in the picker to rank turns by estimated token cost, or `?` for help.
+- `/retain-reads` now stays full-screen, even for short previews. Press `/` to
+  highlight paths in place or search preview and review text. Use `n` and `N`
+  to jump between matches.
+- Saving changes in either editor creates a restore point. Open `/tree`, press
+  Ctrl-L, select the matching **Before** label, and choose **No summary** to
+  resume from just before the edit. The edited branch stays available.
+
 ## 0.15.1
 
 - Warn mode applies the checkpoint cap without confirmation. When the cap

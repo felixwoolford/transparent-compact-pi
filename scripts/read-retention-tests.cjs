@@ -5,7 +5,8 @@ const path = require("node:path");
 
 module.exports = async function ({ factory, load, SessionManager, root, makeContext, assistant, toolCall, text, user, saveSession, jiti }) {
   console.log("== Explicit read retention: defaults, episodes, edits, tail/native deduplication and independent turn filtering ==");
-  const { readCatalog, episodeCoverage, readMode } = await jiti.import(path.resolve(__dirname, "../extensions/lib/read-retention.ts"));
+  const { readCatalog, episodeCoverage, readMode, retentionOverrides } = await jiti.import(path.resolve(__dirname, "../extensions/lib/read-retention.ts"));
+  const restorePoint = (manager) => manager.getBranch().findLast((e) => e.customType === "transparent-compact:restore-point");
   const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
   const { buildSessionProjection } = await jiti.import("@earendil-works/pi-coding-agent");
   const cwd = path.join(root, "retained-reads"); fs.mkdirSync(cwd);
@@ -220,24 +221,26 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   console.log("== Read picker: first/latest ordering, complete preview, cancellation, defaults and checkpoint revisions ==");
   const key = { up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", enter: "\r", esc: "\x1b", end: "\x1b[F", home: "\x1b[H" };
   const kb = { matches: (data, action) => data === key[action.split(".").at(-1).replace("confirm", "enter").replace("cancel", "esc")] };
-  const interact = (actions, rows = 18) => async (create) => {
+  const interact = (actions, rows = 18, bg = (_c, s) => s) => async (create, options) => {
+    assert(options.overlay && options.overlayOptions.width === "100%" && options.overlayOptions.maxHeight === "100%");
     let done = false, result;
-    const component = create({ terminal: { rows }, requestRender() {} }, { fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s }, kb,
+    const terminal = { rows };
+    const component = create({ terminal, requestRender() {} }, { fg: (_c, s) => s, bg, bold: (s) => s }, kb,
       (value) => { result = value; done = true; });
     const render = (width = 150) => {
-      const lines = component.render(width); for (const line of lines) assert(visibleWidth(line) <= width);
-      assert(lines.length <= rows, "picker fits available terminal height"); return lines.join("\n");
+      const lines = component.render(width); for (const line of lines) assert.equal(visibleWidth(line), width);
+      assert.equal(lines.length, terminal.rows, "even short previews fill the terminal"); return lines.join("\n");
     };
     try {
       for (const width of [1, 8, 42, 150]) render(width);
-      for (const action of actions) { if (typeof action === "function") action(render()); else { component.handleInput(key[action] ?? action); render(); } }
+      for (const action of actions) { if (typeof action === "function") action(render(), render, terminal); else { component.handleInput(key[action] ?? action); render(); } }
       assert(done, "interaction completes"); return result;
     } finally { component.dispose(); }
   };
   // All pages of a pruned turn follow its one marker, even if the original
   // read episode crossed a compaction boundary. Restoring moves them back.
   const splitSources = JSON.stringify(split.manager.getBranch().filter((entry) => entry.type === "compaction"));
-  split.ctx.ui.custom = interact([" ", " ", "enter", "enter"]);
+  split.ctx.ui.custom = interact(["z", " ", " ", "enter", "enter"]);
   await split.ext.commands["filter-turns"].handler("", split.ctx);
   const prunedSplit = split.manager.getBranch().at(-1).data.summary;
   const marker = "\n[Turn manually filtered]\n";
@@ -248,7 +251,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.equal(prunedSplit.split(page1).length - 1, 1);
   assert.equal(prunedSplit.split(page2).length - 1, 1);
   assert.equal(JSON.stringify(split.manager.getBranch().filter((entry) => entry.type === "compaction")), splitSources);
-  split.ctx.ui.custom = interact([" ", "enter", "enter"]);
+  split.ctx.ui.custom = interact(["z", " ", "enter", "enter"]);
   await split.ext.commands["filter-turns"].handler("", split.ctx);
   const restoredSplit = split.manager.getBranch().at(-1).data.summary;
   assert(restoredSplit.indexOf(page1) < restoredSplit.indexOf("</compacted-span>"));
@@ -271,6 +274,10 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   following.manager.appendContextEdit(oldGuide, { content: [text("REPLACED_GUIDE_OUTPUT")] });
   await review(true);
   assert(following.manager.getLeafEntry().data.summary.includes("REPLACED_GUIDE_OUTPUT"));
+  const refreshPoint = restorePoint(following.manager);
+  assert(following.manager.getLabel(refreshPoint.id).includes("retained reads refreshed"));
+  following.manager.branch(refreshPoint.id);
+  assert(JSON.stringify(following.project()).includes("OLD_SELECTED_GUIDE"), "refresh-only saves also have a restore point");
   following.manager.branch(followingCheckpoint.id);
   const originalPromptOptions = following.ctx.getSystemPromptOptions;
   following.ctx.getSystemPromptOptions = () => ({ contextFiles: [] });
@@ -296,6 +303,49 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   ui.read("other", "OTHER_OUTPUT");
   ui.read("docs/SPEC.md", "LATEST_VERSION");
   const beforePicker = JSON.stringify(ui.manager.getBranch());
+  console.log("== Full-screen retained reads: path search, short previews, wrapped output search and review isolation ==");
+  const resize = (_screen, render, terminal) => {
+    for (const height of [1, 3, 8, 40, 18]) {
+      terminal.rows = height;
+      for (const width of [1, 7, 32, 150]) render(width);
+    }
+  };
+  const focused = (name) => (screen) => assert(screen.split("\n").find((line) => line.startsWith("›")).includes(name));
+  const paths = rig(undefined, []);
+  paths.append(user("Find paths"));
+  paths.read("first-[j.k].md", "first file");
+  paths.read("second.md", "nonmatch");
+  paths.read("deep/".repeat(16) + "third-[J.K].md", "last file");
+  paths.read("first-[j.k].md", "newer");
+  const highlight = (color, s) => color === "searchMatchBg" ? `\x1b[43m${s}\x1b[49m` : s;
+  let position;
+  paths.ctx.ui.custom = interact([
+    "/", `\x1b[200~${"x".repeat(35000)}\x1b[201~`, (s) => assert(s.includes("No matches")), "esc",
+    "j", focused("second.md"), "/", ..."[j.k]", (s, render) => {
+      assert(s.includes("first-") && s.includes("second.md") && s.includes("third-"), "nonmatching paths stay in place");
+      assert(s.includes("\x1b[43m[J.K]"), "highlight the literal match at or after the cursor");
+      assert(render(26).includes("\x1b[43m[J.K]"), "long paths reveal the matching text");
+    }, "enter", (s) => { position = s; }, "n", focused("first-"), "N", (s) => assert.equal(s, position),
+    "/", ..."no such file", (s) => assert(s.includes("No matches") && s.includes("second.md")), "esc", (s) => assert.equal(s, position),
+    "k", focused("second.md"), "n", focused("third-"), "o", "n", focused("first-"), "N", focused("third-"), "esc",
+  ], 18, highlight);
+  await paths.ext.commands["retain-reads"].handler("", paths.ctx);
+  ui.ctx.ui.custom = interact([
+    "/", ..."OTHEr", (s) => assert(s.includes("SPEC.md")), focused("other"), "esc", focused("SPEC.md"),
+    "/", ..."retained-reads/", "down", "enter", focused("other"), "n", focused("SPEC.md"), "N", focused("other"),
+    "p", (s) => { assert(s.includes("OTHER_OUTPUT")); position = s; }, "j", (s) => assert.notEqual(s, position),
+    "k", (s) => assert.equal(s, position), resize, "/", ..."other_output", resize,
+    (s, render) => assert(render(8).includes("OTHER_OU") && render(8).includes("TPUT"), "a hit spans soft wraps"),
+    "enter", "esc", "home", "right", "/", ..."first_", "enter", "n",
+    (s) => { assert(s.includes("FIRST_END") && !s.includes("FIRST_VERSION")); position = s; },
+    "/", ..."latest_version", "enter", (s) => assert(s.includes("No matches")), "esc",
+    (s) => assert.equal(s, position, "Esc restores the prior output match and viewport"),
+    "N", (s) => assert(s.includes("FIRST_VERSION")), "left", "enter", (s) => { position = s; },
+    "j", (s) => assert.notEqual(s, position), "k", (s) => assert.equal(s, position), "/", ..."first_end", "enter",
+    (s) => assert(s.includes("FIRST_END"), "Enter in review search jumps, never saves"), "esc", "esc",
+  ]);
+  await ui.ext.commands["retain-reads"].handler("", ui.ctx);
+  assert.equal(JSON.stringify(ui.manager.getBranch()), beforePicker);
   ui.ctx.ui.custom = interact([" ", "esc"]); await ui.ext.commands["retain-reads"].handler("", ui.ctx);
   assert.equal(JSON.stringify(ui.manager.getBranch()), beforePicker);
   ui.ctx.ui.custom = interact([
@@ -304,7 +354,12 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     "enter", "enter",
   ]);
   await ui.ext.commands["retain-reads"].handler("", ui.ctx);
-  assert.equal(ui.manager.getBranch().at(-1).customType, "transparent-compact:read-retention");
+  const policy = ui.manager.getLeafEntry(), policyPoint = restorePoint(ui.manager);
+  assert.equal(policy.customType, "transparent-compact:read-retention");
+  assert(ui.manager.getLabel(policyPoint.id).includes("Before /retain-reads"));
+  ui.manager.branch(policyPoint.id);
+  assert.deepEqual(retentionOverrides(ui.manager.getBranch()), {}, "pre-compaction restore excludes the new policy");
+  ui.manager.branch(policy.id);
   const uiTail = ui.append(user("Tail")), uiCheckpoint = await ui.compact(uiTail);
   assert(uiCheckpoint.summary.includes("LATEST_VERSION") && !uiCheckpoint.summary.includes("FIRST_VERSION"));
   const rawTail = JSON.stringify(ui.manager.buildSessionContext().messages.filter((m) => m.role !== "compactionSummary"));
@@ -313,11 +368,15 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const offRevision = ui.manager.getBranch().at(-1);
   assert.equal(offRevision.customType, "transparent-compact:filter-revision");
   assert(!JSON.stringify(ui.project()).includes("LATEST_VERSION"));
+  const beforeOff = restorePoint(ui.manager);
+  ui.manager.branch(beforeOff.id);
+  assert(JSON.stringify(ui.project()).includes("LATEST_VERSION"));
+  ui.manager.branch(offRevision.id);
   assert.equal(JSON.stringify(ui.manager.buildSessionContext().messages.filter((m) => m.role !== "compactionSummary")), rawTail);
   ui.ctx.ui.custom = interact(["d", "enter", "enter"]); // return to declared FIRST
   await ui.ext.commands["retain-reads"].handler("", ui.ctx);
   assert(JSON.stringify(ui.project()).includes("FIRST_VERSION"));
-  ui.ctx.ui.custom = interact([" ", " ", "enter", "enter"]); await ui.ext.commands["filter-turns"].handler("", ui.ctx);
+  ui.ctx.ui.custom = interact(["z", " ", " ", "enter", "enter"]); await ui.ext.commands["filter-turns"].handler("", ui.ctx);
   assert(JSON.stringify(ui.project()).includes("FIRST_VERSION") && JSON.stringify(ui.project()).includes('filtered-turn=\\"true\\"'));
   ui.ctx.ui.custom = interact([(s) => assert(s.includes("[filtered turn]")), "esc"]);
   await ui.ext.commands["retain-reads"].handler("", ui.ctx);
@@ -347,7 +406,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const cappedTail = capped.append(user("Second")), cap = await capped.compact(cappedTail);
   assert(cap.summary.includes(large) && !cap.summary.includes("Trimmable prose."));
   assert(capped.notices.some((s) => s.includes("retained reads alone") && s.includes("kept un-capped")));
-  capped.ctx.ui.custom = interact([" ", " ", "enter", "enter"]);
+  capped.ctx.ui.custom = interact(["z", " ", " ", "enter", "enter"]);
   await capped.ext.commands["filter-turns"].handler("", capped.ctx);
   const cappedPruned = capped.manager.getBranch().at(-1).data.summary;
   assert(cappedPruned.includes(large));

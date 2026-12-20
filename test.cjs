@@ -40,6 +40,7 @@ function load(factory, sessionRef) {
       assert(sessionRef?.current, "state writes must target the bound session");
       sessionRef.current.appendCustomEntry(type, data);
     },
+    setLabel: (id, label) => sessionRef.current.appendLabelChange(id, label),
     sendUserMessage: (content) => {
       assert(sessionRef?.sendUserMessage, "test must provide user-message delivery");
       sessionRef.sendUserMessage(content);
@@ -441,7 +442,7 @@ async function main() {
     await require("./scripts/runtime-lookup-tests.cjs")({ ...helpers, jiti, piRoot });
     await require("./scripts/reorientation-tests.cjs")({ ...helpers, factory, load, compact, jiti, piRoot });
     await require("./scripts/read-retention-tests.cjs")({ ...helpers, factory, load, jiti });
-    assert.deepEqual(Object.keys(ext.commands), ["compact-settings", "filter-later", "fl", "compact-filtered", "filter-turns", "retain-reads", "export-checkpoint"]);
+    assert.deepEqual(Object.keys(ext.commands), ["compact-settings", "fl", "filter-turns", "retain-reads", "export-checkpoint"]);
     await require("./scripts/export-checkpoint-tests.cjs")({ ...helpers, factory, load });
     await require("./scripts/turn-filter-ui-tests.cjs")({ jiti, piRoot });
     await require("./scripts/turn-filter-tests.cjs")({ ...helpers, factory, load, jiti, piRoot });

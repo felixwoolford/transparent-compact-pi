@@ -69,7 +69,7 @@ async function main() {
     assert.equal(loaded.extensions.length, 1);
     const extension = loaded.extensions[0];
     assert.deepEqual([...extension.tools.keys()], ["context_lookup", "context_expand"], "lookup and focused expansion are registered for the main agent");
-    assert.deepEqual([...extension.commands.keys()], ["compact-settings", "filter-later", "fl", "compact-filtered", "filter-turns", "retain-reads", "export-checkpoint"], "compaction policy, context editing and checkpoint export commands are registered");
+    assert.deepEqual([...extension.commands.keys()], ["compact-settings", "fl", "filter-turns", "retain-reads", "export-checkpoint"], "compaction policy, context editing and checkpoint export commands are registered");
     const lookup = extension.tools.get("context_lookup");
     assert.deepEqual(Object.keys(lookup.definition.parameters.properties), ["question"], "lookup accepts only question");
     const skills = loadSkills({ cwd: root, agentDir: temp, skillPaths, includeDefaults: false });
@@ -83,7 +83,7 @@ async function main() {
         'extensions/lib/tool-stubs/renderer.mjs', 'extensions/lib/tool-stubs/shell.mjs',
         ...['LICENSE.Go', 'LICENSE.mvdan-sh', 'NOTICE.md', 'PATENTS.Go', 'build.json', 'go.mod', 'go.sum', 'main.go', 'shell.wasm', 'wasm_exec.js']
           .map(file => `extensions/lib/tool-stubs/parser/${file}`),
-        'extensions/lib/turn-context.ts', 'extensions/lib/turn-filter.ts',
+        'extensions/lib/turn-browser.ts', 'extensions/lib/turn-context.ts', 'extensions/lib/turn-filter.ts', 'extensions/lib/turn-panels.ts', 'extensions/lib/turn-reader.ts',
         'extensions/lib/read-retention.ts', 'extensions/lib/read-retention-ui.ts',
         'extensions/lib/main-agent-lookup.ts', 'extensions/lib/main-agent-retrieval.md', 'extensions/lib/settings-menu.ts',
         'extensions/lib/context-expansion.ts'].sort(), 'package ships the live renderer, parser, source, and licenses');

@@ -60,27 +60,38 @@ function validateTools(messages: AgentMessage[], id: string): void {
   if (pending.size) throw invalid("incomplete tool-call/result groups");
 }
 
-export function fidelityMessages(entries: SessionEntry[], fidelity: TurnFidelities, boundary: string): Map<string, AgentMessage[]> {
+/** Project once per draft, even when a whole range switches to native replay.
+ * Only validate turns requested by the caller: an unrelated broken turn must
+ * not prevent editing another one. */
+export function fidelityReader(entries: SessionEntry[], boundary: string, wanted?: Set<string>) {
   const owners = turnOwners(entries), cut = entries.findIndex((e) => e.id === boundary);
   if (cut < 0) throw new Error("Cannot locate the retained context boundary.");
-  const groups = new Map(Object.keys(fidelity).map((id) => [id, [] as AgentMessage[]]));
+  const groups = new Map<string, AgentMessage[]>(), overlaps = new Set<string>();
   const positions = new Map(entries.map((entry, index) => [entry.id, index]));
   for (const { sourceEntry, messages } of originalProjection(entries)) {
     const id = owners.get(sourceEntry.id);
-    if (!id || !groups.has(id)) continue;
+    if (!id || (wanted && !wanted.has(id))) continue;
     const content = messages.filter((m) => m.role !== "system" && !managed(m) && !(m.role === "bashExecution" && m.excludeFromContext));
     if (!content.length) continue;
-    if (positions.get(sourceEntry.id)! >= cut) throw new Error(`Turn ${id} still overlaps the retained recent tail.`);
-    groups.get(id)!.push(...content);
+    if (positions.get(sourceEntry.id)! >= cut) overlaps.add(id);
+    const group = groups.get(id) ?? [];
+    group.push(...content);
+    groups.set(id, group);
   }
-  for (const [id, messages] of groups) {
-    if (fidelity[id] !== "tools" && fidelity[id] !== "full") throw new Error(`Unknown fidelity mode for turn ${id}.`);
-    if (!messages.length || messages[0].role !== "user") throw new Error(`Original user turn ${id} is unavailable or explicitly omitted.`);
+  return (id: string, mode: Fidelity): AgentMessage[] => {
+    if (overlaps.has(id)) throw new Error(`Turn ${id} still overlaps the retained recent tail.`);
+    if (mode !== "tools" && mode !== "full") throw new Error(`Unknown fidelity mode for turn ${id}.`);
+    const messages = groups.get(id);
+    if (messages?.[0]?.role !== "user") throw new Error(`Original user turn ${id} is unavailable or explicitly omitted.`);
     validateTools(messages, id);
-    if (fidelity[id] === "tools") groups.set(id, messages.map((msg) => msg.role !== "assistant" ? msg : { ...msg,
-      content: msg.content.map((block) => block.type === "thinking" ? { type: "text" as const, text: "[Thinking omitted]" } : block) }));
-  }
-  return groups;
+    return mode === "full" ? messages : messages.map((msg) => msg.role !== "assistant" ? msg : { ...msg,
+      content: msg.content.map((block) => block.type === "thinking" ? { type: "text" as const, text: "[Thinking omitted]" } : block) });
+  };
+}
+
+export function fidelityMessages(entries: SessionEntry[], fidelity: TurnFidelities, boundary: string): Map<string, AgentMessage[]> {
+  const ids = Object.keys(fidelity), read = fidelityReader(entries, boundary, new Set(ids));
+  return new Map(ids.map((id) => [id, read(id, fidelity[id])]));
 }
 
 /** Replace every compacted copy, across span boundaries, with one protected
@@ -186,7 +197,7 @@ export interface ContextEstimate {
   noticeDelta?: NoticeTokens;
   shortened?: boolean;
 }
-export type ContextEstimator = (selection: TurnSelection) => Promise<ContextEstimate>;
+export type ContextEstimator = (selection: TurnSelection, checkpointPreview: boolean) => Promise<ContextEstimate>;
 export const contextReserve = (ctx: ExtensionContext) => Math.min(ctx.model?.maxTokens || 16384, 16384) + 4096;
 export function estimateContext(messages: AgentMessage[], ctx: ExtensionContext): ContextEstimate {
   const tokens = messageTokens(messages), contextWindow = ctx.model?.contextWindow, reserve = contextReserve(ctx);

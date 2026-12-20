@@ -58,12 +58,21 @@ module.exports = async function (h) {
     assert(render().includes("~12,000") && render().includes("Δ +2,000"));
     pending[1].resolve(value(70000, 60000)); await tick();
     assert(render().includes("~12,000") && !render().includes("~70,000"), "an old estimate cannot replace the current one");
-    press("f"); await tick(); // Prose -> tools.
+    const beforeReader = readout();
+    const dividerRows = () => plain(render()).split("\n").flatMap((text, i) => text.startsWith("├") ? [i] : []);
+    const pickerRows = dividerRows();
+    press("e"); assert.deepEqual(readout(), beforeReader);
+    press("f"); await tick(); // Prose -> tools inside the reader.
     assert.deepEqual(pending[3].selection.fidelity, { turn: "tools" });
     pending[3].resolve({ ...value(110000, 100000), shortened: true }); await tick();
     const over = render();
     assert(over.includes("OVER 18,192") && over.includes("\x1b[31m"), "reserve-aware overflow is highlighted");
     assert(over.includes("Size limit shortened this preview."));
+    assert.deepEqual(dividerRows(), pickerRows, "a new cap warning doesn't move the reading area");
+    const readerReadout = readout();
+    press("enter");
+    assert.deepEqual(readout(), readerReadout, "keeping reader edits preserves the full readout and its styling");
+    assert.deepEqual(dividerRows(), pickerRows);
     press("enter");
     assert(render().includes("2/2 Review") && render().includes("~110,000"));
     press("esc"); assert(render().includes("1/2 Select") && render().includes("~110,000"));
@@ -91,9 +100,11 @@ module.exports = async function (h) {
     pending[6].resolve({ tokens: 8000, reserve: 8192 }); await tick();
     assert(render().includes("~8,000 tokens") && render().includes("window unknown") && render().includes("Δ unknown"));
     press("f"); await tick();
-    const late = pending[7], beforeClose = renders.count;
+    const late = pending[7];
     assert.deepEqual(late.selection.textModes, { turn: "prose-only" });
-    press("esc"); component.dispose();
+    press("esc"); assert(!finished);
+    const beforeClose = renders.count;
+    press("y"); component.dispose();
     late.resolve(value(20000)); await tick();
     assert.equal(renders.count, beforeClose, "closing the dialog discards pending results without rendering");
   } } }, turns, new AbortController().signal, estimate);
@@ -150,6 +161,7 @@ module.exports = async function (h) {
   const ui = (scenario) => async (create) => {
     let result, done = false;
     const component = create({ terminal: { rows: 26 }, requestRender() {} }, theme, kb, (value) => { result = value; done = true; });
+    component.handleInput("z"); // Show individual turn estimates.
     const render = () => plain(component.render(120).join("\n"));
     const press = async (name) => { component.handleInput(key[name] ?? name); await tick(); return render(); };
     try { await scenario({ component, render, press }); assert(done); return result; }
@@ -208,9 +220,16 @@ module.exports = async function (h) {
   capEntry("warn", 5000);
   const beforeWarn = JSON.stringify(manager.getBranch());
   let cappedSize;
+  const frames = {};
   ctx.ui.custom = ui(async ({ render, press }) => {
     await tick(); assert.equal(tokenCount(render()), fullSize);
     assert.equal(earlyTokens(render()), nativeTokens("full"));
+    frames.preview = await press("c");
+    await press("x");
+    frames.restored = await press(" ");
+    frames.review = await press("r");
+    frames.returned = await press("esc");
+    frames.picker = await press("esc");
     assert.equal(earlyTokens(await press(" ")), proseTokens, "pruning a native turn shows the PROSE cost, not the native cost");
     await press(" ");
     assert.equal(earlyTokens(render()), proseTokens, "restoring PROSE from a saved native turn counts its inline reads again");
@@ -218,10 +237,20 @@ module.exports = async function (h) {
     assert(render().includes("Size limit shortened this preview."));
     assert(!render().includes("cap warn"));
     assert.equal(dialogs, 0); assert.equal(JSON.stringify(manager.getBranch()), beforeWarn);
-    await press("esc");
+    await press("esc"); await press("y");
   });
   await ext.commands["filter-turns"].handler("", ctx);
   assert.equal(JSON.stringify(manager.getBranch()), beforeWarn);
+  const previewSize = tokenCount(frames.preview);
+  assert(previewSize < fullSize, "the checkpoint reader estimates the new cap even before any edit");
+  for (const frame of [frames.preview, frames.restored, frames.returned]) {
+    assert.equal(tokenCount(frame), previewSize);
+    assert(frame.includes("Size limit shortened this preview.") && frame.includes(`Δ −${(fullSize - previewSize).toLocaleString()}`));
+  }
+  for (const frame of [frames.review, frames.picker]) {
+    assert.equal(tokenCount(frame), fullSize, "a no-op outside the live preview still reports saved context");
+    assert(!frame.includes("Size limit shortened"));
+  }
   capEntry("on", 5000);
   ctx.ui.custom = ui(async ({ render, press }) => {
     await tick(); await press(" "); await press(" "); assert.equal(tokenCount(render()), cappedSize);
@@ -240,7 +269,7 @@ module.exports = async function (h) {
   ctx.ui.custom = ui(async ({ render, press }) => {
     await tick(); assert(render().includes("Estimated context: unavailable"));
     await press(" "); assert(tokenCount(render()) > 0 && render().includes("Δ unknown"));
-    await press("esc");
+    await press("esc"); await press("y");
   });
   await ext.commands["filter-turns"].handler("", ctx);
   assert.equal(JSON.stringify(manager.getBranch()), broken);
@@ -302,7 +331,7 @@ module.exports = async function (h) {
     assert(removed && net && removed[1] === "−", restored);
     assert(Math.abs(signedCount(net[1], net[2]) - signedCount(removed[1], removed[2]) - grossSaving) <= 1,
       "restoring the last prune removes its guidance");
-    await press("esc");
+    await press("esc"); await press("y");
   });
   await smallExt.commands["filter-turns"].handler("", smallCtx);
 };

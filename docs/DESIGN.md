@@ -1,6 +1,6 @@
 # transparent-compact-pi design
 
-Maintenance reference for `0.15.1`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
+Maintenance reference for `0.16.0`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md). Verify design claims against the code and behavior tests.
 
@@ -32,7 +32,7 @@ following tests are in the source checkout, not the published package.
 |---|---|---|
 | [Boundary and spans](#deterministic-checkpoint) | `session_before_compact`, `preparedMessageSources`, `summarizeMessages`, `collectBaseAndSpans` | `test.cjs`, `scripts/compaction-format-tests.cjs`, `scripts/checkpoint-evidence-tests.cjs` |
 | [Signatures and parser](#tool-signatures-and-locations) | [`tool-stubs/`](../extensions/lib/tool-stubs), `pairedToolResults`, `bashOutputLabel` | `scripts/tool-renderer-tests.mjs`, `scripts/shell-parser-tests.mjs`, `scripts/live-tool-stub-tests.cjs` |
-| [Turn modes and revisions](#user-controlled-turn-filtering) | `filterTurns`, `latestFilterRevision`, [`turn-filter.ts`](../extensions/lib/turn-filter.ts), [`turn-context.ts`](../extensions/lib/turn-context.ts) | `scripts/turn-filter-tests.cjs`, `scripts/turn-fidelity-tests.cjs`, `scripts/export-checkpoint-tests.cjs` |
+| [Turn modes and revisions](#user-controlled-turn-filtering) | `filterTurns`, `latestFilterRevision`, [`turn-filter.ts`](../extensions/lib/turn-filter.ts), [`turn-browser.ts`](../extensions/lib/turn-browser.ts), [`turn-panels.ts`](../extensions/lib/turn-panels.ts), [`turn-reader.ts`](../extensions/lib/turn-reader.ts), [`turn-context.ts`](../extensions/lib/turn-context.ts) | `scripts/turn-filter-ui-tests.cjs`, `scripts/turn-filter-tests.cjs`, `scripts/turn-fidelity-tests.cjs`, `scripts/export-checkpoint-tests.cjs` |
 | [Read selection and placement](#explicit-read-retention) | [`read-retention.ts`](../extensions/lib/read-retention.ts), `buildMechanicalSummary` | `scripts/read-retention-tests.cjs`, `scripts/file-evidence-tests.cjs` |
 | [Cap and estimates](#how-cap-trimming-works) | `resolveCapLimit`, [`checkpoint-cap.ts`](../extensions/lib/checkpoint-cap.ts), `estimateCheckpoint`, `checkContextBudget` | `scripts/progressive-cap-tests.cjs`, `scripts/cap-policy-tests.cjs`, `scripts/checkpoint-save-tests.cjs`, `scripts/context-readout-tests.cjs` |
 | [Request and reminder](#instruction-envelope-and-persistent-re-orientation) | `context_with_system`, `projectCheckpoint`, `projectReorientation`, `frameCheckpoint` | `scripts/reorientation-tests.cjs`, `scripts/turn-fidelity-tests.cjs` |
@@ -164,15 +164,130 @@ before the cut can change mode. A raw message, custom message or branch summary 
 keep its owner locked. Agent/tool subrows in the editor inspect the owning turn, not independently
 editable units.
 
-`/filter-later` (`/fl`) sends an ordinary user message from an idle session with no queued input.
+`/fl` sends an ordinary user message from an idle session with no queued input.
 An input bridge appends `transparent-compact:aside-turn` at `message_end`, just before Pi
 persists that user message. The next raw user entry consumes the marker and must match its
 timestamp. Later inputs or session changes clear a failed bridge. There is no classifier.
 
-**Eligible asides are pruned at the next verbatim compaction**, manual or automatic, including the
-first phase of `/compact-filtered`. Tail-overlapping asides stay visible; the editor can toggle
+**Eligible asides are pruned at the next verbatim compaction**, manual or automatic.
+Tail-overlapping asides stay visible; the editor can toggle
 their pending exclusion, not their fidelity. Explicit keeps/restorations update
 `keptAsideTurnIds` so later compactions respect them. There is no `/filter-auto` policy.
+
+### Browsing and editing groups
+
+The picker, search, reader and review share one full-screen Pi overlay. Each view reserves
+space for its header and controls, then fills the remaining rows with scrollable content or
+blank lines so folding or narrowing a search does not shift the frame. The picker and reader
+use the same header and control heights. The live estimate stays immediately below the title;
+a size-limit warning replaces the usual hint instead of displacing the first content row.
+
+The picker groups turns by **where compaction ran on the active branch**, not the earlier
+`firstKeptEntryId` cut. A turn belongs to the group containing its user entry even if later
+activity crosses a break. Empty groups are omitted. The picker starts in the folded overview
+with the first compaction focused. Up and Down visit every visible row, including open group
+headers, without changing folds. A focused header targets the whole group, open or folded.
+Home targets the first turn if its group is open, otherwise the first folded header.
+Left closes details or folds the group. Right expands the group or turn without moving the
+cursor; if nothing more can expand inline, it works like `e`. `z` toggles the overview.
+
+Vim navigation aliases share the same movement logic. Search keeps its normal text editing keys.
+`?` opens scrollable help over the picker, readers, ranking or review. `t` in the picker ranks
+kept, editable turns with known estimates by descending pre-cap tokens, breaking ties in
+chronological order. It reads numeric estimates, not formatted labels or native payload text.
+Enter reveals the turn in the chronological picker. Esc leaves the original folds and cursor alone.
+
+`v` anchors an inclusive range of original turn indices. Moving, folding or jumping to a search
+hit changes the endpoint, not the membership of intervening groups. `x` prunes; Space and `f`
+cycle to one shared mode (mixed selections start at PRUNED). Only modes available to all
+editable targets are offered. Bulk edits skip locked turns and pending tail flags. Native
+validation runs for every target before the draft changes; the picker shares one lazy projection
+across these checks. Esc ends the range without undoing draft changes. At the top level,
+Esc closes an unchanged picker immediately. If the draft differs from the opening choices,
+`y` confirms discard, Esc or `n` resumes editing, and Enter opens review. Pre-existing
+flags and automatic retained-read refreshes do not trigger this warning by themselves.
+
+`/` builds a local search index on demand, independent of draft modes and folds. It uses uncapped
+prose, tool signatures, paths from validated location references and projected tool calls, and
+the reader's projected prompts and replies for edited, split or unrepresented turns. An
+explicit edit supersedes stale labels, canonical rows and location references in search.
+Results are one per turn. Enter
+reveals a match, `n`/`N` repeat the jump and cancelling search preserves the original folds.
+Groups, ranges and searches are not persisted and require no model call.
+
+`u` / Ctrl-Z and Ctrl-R / Ctrl-Y undo and redo edits across the picker and both readers.
+Each operation stores just the affected turns and their previous and next modes. A failed edit
+or no-op does not clear redo. A reader's first change snapshots the draft and both history
+stacks, so cancelling the visit can even undo a change to the redo branch. History is local
+to one invocation. `•` marks differences from the opening choices, including groups containing
+edits. Comma and period jump backwards and forwards between edited turns in the current scope,
+wrapping at either end. The checkpoint skips turns omitted by the cap.
+
+### Editing from the reader
+
+`e` opens groups and marked ranges in Input view (`i`, user prompts only), and individual turns in
+Detailed view (`d`), including activity. `c` shows conversation without activity.
+Opening an inline child starts in Detailed at that section, not a text match on its preview.
+`→` toggles a turn or section fold. `[`/`]` move to adjacent turn headings within the reader's
+scope, scrolling only far enough to bring the heading into view.
+
+The reader and picker share validation and a live context estimate. The reader's scope bounds
+navigation, **not edits**: `x`, Space and `f` act on the focused whole turn unless `v` marks
+a range inside the reader. The first successful reader edit snapshots the prior draft. Esc
+clears a range first; otherwise it restores the prior draft and picker position. Enter or `←`
+keeps reader edits in the draft and reveals the focused turn in the picker, moving its endpoint if
+a range is active there. `r` reviews the entire draft; Esc from review returns to the reader.
+Only confirming review saves. The transcript itself is never editable.
+
+This is not the save preview. Even pruned and text-only turns have their
+uncapped prose and signatures; headers show the actual draft mode. Canonical rows carry validated
+location references through read insertion and grouping. For native, edited, split or locked turns
+use the uncompacted Pi projection instead, respecting explicit replacements and omissions. Only
+native drafts offer full calls and results; only FULL offers recorded thinking. Payloads, including
+separately retained reads, start folded. The reader navigates by turn, section and wrapped line;
+it wraps visible sections on demand, not the whole range. Pruning keeps prose visible. If a
+mode change removes a focused native payload, focus returns to the owning turn. Only draft
+edits, not navigation or reading view switches, refresh the estimate.
+
+### Live checkpoint preview
+
+In the picker, `c` opens the entire draft as one scrollable document without folds. It uses
+the checkpoint renderer, including size limits, retained reads, native slot markers and the
+location dictionary. It does not append the recent tail or expand native payloads. This is a
+fresh rendering under current settings, not the frozen text from `/export-checkpoint`.
+A focused turn or inline child opens at its first surviving row. Open and folded group headers
+jump to the group's first surviving turn. A missing turn or group produces a notice rather than
+jumping to a different group. Marked ranges start at the top. `e` on an owned line, even a
+pruning marker, opens its turn in Detailed view. Esc cancels just that nested visit. Enter or
+Left returns to the checkpoint, preserving the reading position when unchanged and refreshing
+the preview around the same turn after edits. Cancelling the outer visit still restores the
+picker's original draft and history.
+
+The renderer tracks the source turn of each surviving row through trimming and tool-prefix
+merging, without writing that mapping into the checkpoint. Headers, the base, the dictionary,
+ambiguous rows and locked turns cannot be edited. `x` prunes only the focused turn, ignoring
+any picker range. Space restores its previous mode in this view, or PROSE + SIG for a turn
+already pruned on entry. Edits re-render around the same turn; Esc, Enter, Left and `r` work
+as in the turn reader. Inside the turn reader, `c` still selects Conversation.
+
+The preview alternates the theme's border colours along the left edge by represented turn.
+`┏` marks the start, `┃` continues the same turn across wraps and spans, and generated rows
+keep the ordinary frame. Prompts use bold accent text, assistant prose uses normal text,
+and tool signatures are muted. Styles follow the original row across line breaks, not
+role labels quoted inside it. Pruning markers remain distinct from retained reads. Backgrounds
+are reserved for focus, search and measurement. The footer counts physical checkpoint lines,
+not terminal wraps. `/` searches only the displayed draft, including retained reads and the
+location dictionary. Matches are literal and case-insensitive. Document offsets let a match
+cross soft wraps without laying out the whole checkpoint. Up/Down step through hits, Enter
+keeps the jump, and Esc restores the prior position and search. `n`/`N` repeat within the
+preview. Pruning or restoring a turn refreshes the matches without moving to a different hit.
+
+`v` marks an inclusive range of those physical lines for measurement only. The divider shows
+UTF-16 characters and estimated tokens (four characters per token, rounded up). Cumulative
+line ends count the original text, including intervening newlines, carriage returns and hidden
+terminal controls, but not display wrapping, padding or tab expansion.
+Search and navigation move the endpoint. Prune and restore are disabled until `v` or Esc
+clears the mark. The picker range and draft are unaffected.
 
 ### Selective full-fidelity turns
 
@@ -206,11 +321,9 @@ editor allows downgrading a pin without successfully replaying it first.
 
 ### Standalone revisions
 
-`/compact-filtered`, `/filter-turns` and `/retain-reads` require an idle TUI and an empty queue.
-`/compact-filtered` waits for Pi's ordinary manual compaction callback and checks session, branch
-and checkpoint before opening `/filter-turns`. Recognized already-compacted or too-small
-outcomes can open an existing checkpoint on an unchanged session and leaf. Other failures stop
-the workflow. Escaping the editor leaves a completed compaction intact.
+`/filter-turns` and `/retain-reads` require an idle TUI and an empty queue. Without a verbatim
+checkpoint, `/filter-turns` directs the user to run `/compact` first. `/retain-reads` can save
+read choices for a future compaction even before the first checkpoint.
 
 The editors use a local draft and confirmation. Editing a checkpoint requires an editable span;
 it does not compact more history, move the cut, start a turn or rewrite any existing session entry.
@@ -218,6 +331,17 @@ A successful edit appends `transparent-compact:filter-revision` with the source 
 frozen summary, selection snapshots, read settings, expansion targets and native placements.
 Before appending, the editor rechecks the session, leaf, active compaction, latest revision and
 idle/queue state.
+
+After those checks, both editors append a `transparent-compact:restore-point` custom entry,
+label that entry with the command, change count (or read refresh) and its ID, then append the
+edit. This also covers `/retain-reads` before the first compaction. No-op and cancelled drafts
+write nothing. The marker contains no checkpoint or transcript copy. It is a dedicated node
+because the previous leaf may already have a user label, and selecting a user message in Pi
+would move to its parent. The revision remains the last entry on the edited branch.
+
+Pi hides custom entries in the default tree. `/tree` → Ctrl-L (labelled entries) → the
+**Before** label → **No summary** resumes from the marker, excluding the edit and all later
+entries on that branch without deleting them. This does not revert filesystem changes.
 
 The last matching revision after the active mechanical compaction wins, including after reload,
 resume and tree navigation. Missing optional mode maps on that revision mean empty selections,
@@ -265,8 +389,13 @@ copy that needs insertion but lacks a usable position (for example in an opaque 
 rebuild. OFF cannot remove a normal tail or native result. The rendered summary, unlike the
 selection/position metadata, does save the inline bodies.
 
-`/retain-reads` edits OFF/FIRST/LATEST and can reset a path to its declaration. Without an active
-mechanical checkpoint, a change appends `transparent-compact:read-retention` for future builds;
+`/retain-reads` edits OFF/FIRST/LATEST and can reset a path to its declaration. Its full-screen
+picker highlights matching paths in place with `/`, keeping the full list in order. Output
+preview and review search the displayed historical text instead. Enter accepts a match without
+saving, Esc cancels the search, and `n`/`N` repeat it. Outside search, `j`/`k` mirror Down/Up.
+
+Without an active mechanical checkpoint, a change appends
+`transparent-compact:read-retention` for future builds;
 otherwise it uses the revision path above. Writing a file, recording a newer read, or sending
 another request alone does not refresh a saved copy. The next rebuild selects from the original
 projected outputs again.
@@ -314,8 +443,10 @@ checkpoint. Set the policy in `/compact-settings`.
 Per-turn readouts count selected compacted rows before limits or estimate the native messages.
 PRUNED dims the restoration estimate, not the cost of its marker. The whole-context readout uses
 the actual tail, framed checkpoint, native turns, current system/tool schemas and one current
-reminder. Pending edits use the save renderer; unchanged selections use the saved text and
-placements. Estimation is local and read-only.
+reminder. Pending edits use the save renderer. With no changes, the picker, turn reader and
+review measure the saved context. The live checkpoint view always measures its own rendering
+under current settings, including any shortening, against that same saved baseline. The two
+readouts are cached separately until an edit. Estimation is local and read-only.
 
 Input, net delta and reserve-aware headroom are Pi estimates, not provider counts. Changes to
 pruning/fidelity guidance can show as `scaffolding`, measured by removing generated notices in a

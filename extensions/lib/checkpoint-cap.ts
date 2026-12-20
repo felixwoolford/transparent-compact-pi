@@ -7,6 +7,7 @@ const USER_PREFIX = "[User]: ";
 const ASSISTANT_PREFIX = "[Assistant]: ";
 const USER_PROMPT_MARKER = "… (very large user prompt truncated)";
 const ASSISTANT_PROSE_MARKER = "… (very large assistant message truncated)";
+export const isToolLine = (line: string): boolean => line.startsWith(TOOL_PREFIX) || line.startsWith(BASH_EXECUTION_PREFIX);
 export const isUserLine = (line: string): boolean => line.startsWith(USER_PREFIX);
 export const isProseLine = (line: string): boolean => isUserLine(line) || line.startsWith(ASSISTANT_PREFIX);
 export const FILTER_MARKER = "[Turn manually filtered]";
@@ -34,8 +35,9 @@ export interface ToolLine {
 export interface ToolLines { version: 2; lines: ToolLine[] }
 export interface SpanContent { lines: string[]; tools?: ToolLines; protectedLines?: number[] }
 export interface CappedSpans { lines: string[][]; tightened: boolean[]; trimmed: boolean[]; locationIds: string[] }
-/** Observe final rows without adding identifiers or changing presentation. */
-export type CapRowObserver = (span: number, index: number, text: string, calls?: { index: number; text: string }[]) => void;
+/** Multiple source rows can share an output index when tool prefixes are folded. */
+export type CapRowObserver = (span: number, index: number, text: string,
+  calls: { index: number; text: string }[] | undefined, outputIndex: number) => void;
 export function renderCommand(preview: CommandPreview, max = NORMAL_PREVIEW_CHARS): string {
   return headPrefix(preview.head, max) + (preview.truncated || preview.head.length > max ? "…" : "");
 }
@@ -84,7 +86,7 @@ export function validatedToolLines(span: SpanContent): ToolLines | undefined {
 export function labelOpaqueToolRows(span: SpanContent, lines: string[]): string[] {
   if (!span.tools) return lines;
   const indexed = new Set(span.tools.lines.map(({ index }) => index));
-  return lines.map((line, index) => !indexed.has(index) && (line.startsWith(TOOL_PREFIX) || line.startsWith(BASH_EXECUTION_PREFIX))
+  return lines.map((line, index) => !indexed.has(index) && isToolLine(line)
     ? `${line} [tool metadata unavailable; location IDs unresolved]` : line);
 }
 
@@ -130,7 +132,7 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
   let size = displayLines.reduce((n, lines) => n + lines.reduce((s, line) => s + line.length + 1, 0), 0) + extraChars(initialIds);
   if (size <= budget) {
     if (observe) displayLines.forEach((lines, n) => lines.forEach((text, index) => observe(n, index, text,
-      records[n].get(index)?.calls.map((call, index) => ({ index, text: renderToolStub(call) })))));
+      records[n].get(index)?.calls.map((call, index) => ({ index, text: renderToolStub(call) })), index)));
     return { lines: displayLines.map((lines) => lines.slice()), tightened, trimmed, locationIds: initialIds };
   }
   const states = spans.map((span, spanIndex) => {
@@ -151,12 +153,13 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
       const lines: string[] = [];
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
+        const merged = joined(rows, i);
+        if (merged) lines[lines.length - 1] += `; ${row.text.slice(TOOL_PREFIX.length)}`;
+        else lines.push(row.text);
         observe?.(span, row.index, row.text, row.calls?.map((call) => ({
           index: records[span].get(row.index)!.calls.indexOf(call), text: renderToolStub(call, row.preview),
-        })));
-        if (joined(rows, i)) lines[lines.length - 1] += `; ${row.text.slice(TOOL_PREFIX.length)}`;
-        else lines.push(row.text);
-        if (row.tightened || joined(rows, i)) tightened[span] = true;
+        })), lines.length - 1);
+        if (row.tightened || merged) tightened[span] = true;
       }
       return lines;
     }), tightened, trimmed, locationIds: currentIds(),

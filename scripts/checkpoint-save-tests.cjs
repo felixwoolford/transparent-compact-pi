@@ -40,13 +40,17 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
         let response, done = false;
         const picker = build({ terminal: { rows: 26 }, requestRender() {} }, theme, kb, (value) => { response = value; done = true; });
         try {
+          if (command === "filter-turns") picker.handleInput("z"); // Unfold for per-turn edits.
           for (const key of [...keys, enter]) picker.handleInput(key);
           await new Promise((resolve) => setImmediate(resolve));
           screen = picker.render(132).join("\n");
           assert.equal(capNotices.length, initialNotices, "preview must not report a save");
           beforeConfirm?.();
           if (confirm) picker.handleInput(enter);
-          else { picker.handleInput(cancel); picker.handleInput(cancel); }
+          else {
+            picker.handleInput(cancel); picker.handleInput(cancel);
+            if (command === "filter-turns") picker.handleInput("y");
+          }
           assert(done, "the editor closed");
           return response;
         } finally { picker.dispose(); }
@@ -74,12 +78,26 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
   const readOutput = "RETAINED_READ_CONTENT".repeat(90), other = "OTHER_TURN".repeat(140);
   const ids = [owner, ...editors.read("spec.md", readOutput), editors.add(other)];
   await editors.compact(ids, editors.add("Tail"));
-  const warnHead = editors.cap("warn");
+  const capHead = editors.cap("warn");
+  const warnHead = editors.manager.appendLabelChange(capHead, "My existing bookmark");
+  const before = editors.manager.buildSessionContext().messages;
   for (const [command, keys] of [["filter-turns", [" ", " "]], ["retain-reads", [" "]]]) {
     editors.manager.branch(warnHead);
     const { added, revision, warnedAt } = await editors.edit(command, keys);
-    assert.deepEqual(added.map((entry) => entry.customType), [FILTER_REVISION_ENTRY], editors.notices.at(-1));
-    assert.deepEqual(warnedAt, [added[0].id], "one notice after the revision is appended");
+    const [point, label, saved] = added;
+    assert.deepEqual(added.map((entry) => entry.customType ?? entry.type), ["transparent-compact:restore-point", "label", FILTER_REVISION_ENTRY], editors.notices.at(-1));
+    assert.equal(point.parentId, warnHead);
+    assert.equal(label.targetId, point.id);
+    assert.equal(editors.manager.getLabel(capHead), "My existing bookmark");
+    assert.equal(editors.manager.getLabel(point.id), label.label);
+    assert(label.label.includes(`Before /${command}`) && label.label.includes(command === "filter-turns" ? "1 turn" : "1 file"));
+    assert(editors.notices.at(-1).includes(label.label));
+    assert.deepEqual(warnedAt, [saved.id], "one notice after the revision is appended");
+    assert.deepEqual(editors.manager.buildSessionContext().messages, before, "bookmarks never become messages");
+    editors.manager.branch(point.id);
+    assert.deepEqual(editors.manager.buildSessionContext().messages, before);
+    assert(!editors.manager.getBranch().some((entry) => entry.id === saved.id));
+    assert(editors.manager.getEntry(saved.id), "navigating back never removes the edited branch");
     assert(!revision.summary.includes(other));
     if (command === "filter-turns") assert.deepEqual(revision.filteredTurnIds, [owner]);
     else assert(revision.summary.includes(readOutput));
@@ -95,6 +113,19 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
     assert.match(editors.notices.at(-1), /Session\/checkpoint changed/);
   }
 
+  // Pi's append and label operations are separate. If the revision write
+  // fails, no labelled restore point should advertise a save that never happened.
+  const failed = fixture("failed-edit");
+  await failed.compact([failed.add("Original")], failed.add("Tail"));
+  const append = failed.manager.appendCustomEntry.bind(failed.manager);
+  failed.manager.appendCustomEntry = (type, data) => {
+    if (type === FILTER_REVISION_ENTRY) throw new Error("revision write failed");
+    return append(type, data);
+  };
+  const rejected = await failed.edit("filter-turns", ["x"]);
+  assert.match(failed.notices.at(-1), /revision write failed/);
+  assert(!rejected.revision && !rejected.added.some(({ id }) => failed.manager.getLabel(id)));
+
   const floor = fixture("dictionary-cap");
   const floorIds = [floor.add("x".repeat(390)), ...floor.read(`docs/${"p".repeat(105)}.md`, "content"), floor.add("Second turn")];
   const floorTail = floor.add("Tail"), saved = await floor.compact(floorIds, floorTail);
@@ -105,12 +136,12 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
   const confirmed = await floor.edit("filter-turns", [down, " "]);
   assert.match(confirmed.screen, /Size limit shortened this preview/);
   assert(!confirmed.revision.summary.includes("read @1"));
-  assert.deepEqual(confirmed.warnedAt, [confirmed.added[0].id]);
+  assert.deepEqual(confirmed.warnedAt, [confirmed.added.at(-1).id]);
   floor.manager.branch(floorTail);
   floor.cap("warn");
   const compacted = await floor.compact(floorIds, floorTail);
   assert(!compacted.summary.includes("read @1"));
-  assert.deepEqual(floor.capNotices, [confirmed.added[0].id, compacted.id]);
+  assert.deepEqual(floor.capNotices, [confirmed.added.at(-1).id, compacted.id]);
 
   const protectedRead = fixture("protected-cap"), file = "pin.md";
   protectedRead.manager.appendCustomEntry(READ_RETENTION_ENTRY, { defaults: {}, overrides: { [path.join(protectedRead.ctx.cwd, file)]: "first" } });

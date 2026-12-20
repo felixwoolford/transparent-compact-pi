@@ -47,10 +47,11 @@ import type { ToolLines, ToolStub } from "./lib/checkpoint-cap.js";
 import { FILTER_EXPLANATION, PREFLAG_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns,
   filterSpans, pickFilteredTurns, turnOwners } from "./lib/turn-filter.js";
 import type { FilterTurn, TurnSpan, ReadPosition } from "./lib/turn-filter.js";
+import type { CheckpointRow } from "./lib/turn-reader.js";
 import { readCatalog, readRetentionState, selectedReads, renderRetainedReads, retainedReadOutputs, retainReadSpans, READ_RETENTION_ENTRY } from "./lib/read-retention.js";
 import type { ReadOutput, ReadRetention } from "./lib/read-retention.js";
 import { pickRetainedReads } from "./lib/read-retention-ui.js";
-import { CHECKPOINT_EXPLANATION, RECOVERY_HISTORY_NOTE, FIDELITY_EXPLANATION, fidelityMessages, fidelitySpans, locateSlots, expandCheckpoint, frameCheckpoint,
+import { CHECKPOINT_EXPLANATION, RECOVERY_HISTORY_NOTE, FIDELITY_EXPLANATION, fidelityMessages, fidelityReader, fidelitySpans, locateSlots, expandCheckpoint, frameCheckpoint,
   messageTokens, previewMessages, checkContextBudget, isExpandedCheckpoint, checkpointContextMessages, retainedTailMessages, estimateContext } from "./lib/turn-context.js";
 import type { ContextEstimate, NoticeTokens, TurnFidelities, TurnSelection, TurnSlot, TurnTextModes } from "./lib/turn-context.js";
 
@@ -593,6 +594,31 @@ interface FilterRevision {
   expansionTargets: ExpansionTarget[];
 }
 
+const RESTORE_POINT_ENTRY = "transparent-compact:restore-point";
+
+/** A dedicated, non-message node is an exact /tree target even after another
+ * revision. Never label the user's leaf: it may already have a bookmark, or
+ * selecting it may rewind to its parent and put text in the editor. */
+function saveContextEdit(pi: ExtensionAPI, ctx: ExtensionContext, command: "/filter-turns" | "/retain-reads",
+  changes: number, commit: () => void): string {
+  const manager = ctx.sessionManager, parent = manager.getLeafId();
+  pi.appendEntry(RESTORE_POINT_ENTRY);
+  const point = manager.getLeafEntry();
+  if (point?.type !== "custom" || point.customType !== RESTORE_POINT_ENTRY || point.parentId !== parent || manager.getLabel(point.id))
+    throw new Error("Could not identify the new context restore point.");
+  const unit = command === "/filter-turns" ? "turn" : "file";
+  const detail = changes ? `${changes} ${unit}${changes === 1 ? "" : "s"} changed` : "retained reads refreshed";
+  const label = `Before ${command} · ${detail} · ${point.id}`;
+  // setLabel itself appends an entry. Keep the actual revision as the leaf.
+  pi.setLabel(point.id, label);
+  try { commit(); }
+  catch (error) {
+    if (manager.getLabel(point.id) === label) pi.setLabel(point.id, undefined);
+    throw error;
+  }
+  return `Restore: /tree → Ctrl-L → ${label} → No summary.`;
+}
+
 function checkpointLocations(entries: SessionEntry[]): LocationEntry[] {
   return (latestVerbatimCompaction(entries)?.details as { locations?: LocationEntry[] } | undefined)?.locations ?? [];
 }
@@ -678,6 +704,8 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
   const tailOwners = new Set(entries.slice(cut).filter((entry) => entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary")
     .map((entry) => owners.get(entry.id)));
   const lines = new Map<string, string[]>();
+  const locationRefs = new Map<string, Map<number, string[]>>();
+  let readNative: ReturnType<typeof fidelityReader> | undefined;
   // Preview what PROSE + SIG would restore, including selected reads hidden by
   // text-only modes, supplied by native turns or marked as belonging to pruned turns.
   const inline = retainReadSpans(spans, retained.filter((read) =>
@@ -689,10 +717,19 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
   }
   for (const span of inline.spans) {
     const limited = prose && limitProseLines(span, prose.maxUserPromptChars, prose.maxAssistantProseChars);
+    // Carry validated references through retained-read insertion and grouping.
+    const tools = new Map(span.tools?.lines.map((row) => [row.index, row.calls]));
     span.lines.forEach((line, index) => {
       const owner = span.turnIds?.[index];
       if (!owner) return;
-      const group = lines.get(owner) ?? []; group.push(line); lines.set(owner, group);
+      const group = lines.get(owner) ?? [];
+      const refs = tools.get(index)?.flatMap((call) => call.locations ?? []);
+      if (refs?.length) {
+        const rows = locationRefs.get(owner) ?? new Map<number, string[]>();
+        rows.set(group.length, [...new Set(refs)]);
+        locationRefs.set(owner, rows);
+      }
+      group.push(line); lines.set(owner, group);
       if (limited && limited[index] !== line) truncated.add(owner);
     });
   }
@@ -705,22 +742,25 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
     return { id: entry.id, fidelity: fidelity[entry.id], textMode: textModes[entry.id], proseTruncated: !unavailable && !deferred && truncated.has(entry.id),
       fullProse: prose?.full.has(entry.id), fidelityInfo: (mode) => {
       if (!cache.has(mode)) {
-        const messages = fidelityMessages(entries, { [entry.id]: mode }, firstKeptEntryId).get(entry.id)!;
+        readNative ??= fidelityReader(entries, firstKeptEntryId);
+        const messages = readNative(entry.id, mode);
         let preview: string[] | undefined;
         cache.set(mode, { tokens: messageTokens(messages), get lines() { return preview ??= previewMessages(messages); } });
       }
       return cache.get(mode)!;
     }, label: content[0] ?? `[User]: ${entry.type === "message" ? textOf((entry.message as any).content).text : ""}`,
-      lines: content, selected: excluded.has(entry.id) || (!unavailable && selected.has(entry.id)),
+      lines: content, locationRefs: locationRefs.get(entry.id), selected: excluded.has(entry.id) || (!unavailable && selected.has(entry.id)),
       filtered: excluded.has(entry.id), deferred, unavailable };
   });
 }
 
 function applyTurnSelection(choices: FilterTurn[], result: TurnSelection, preflags: Set<string>,
-  excluded: Set<string>, keptAsides: Set<string>, fidelity: TurnFidelities, fullProse: Set<string>, textModes: TurnTextModes): void {
+  excluded: Set<string>, keptAsides: Set<string>, fidelity: TurnFidelities, fullProse: Set<string>, textModes: TurnTextModes): number {
   const selected = new Set(result.pruned), restoreProse = new Set(result.fullProse);
+  let changes = 0;
   for (const turn of choices) {
     if (turn.unavailable) continue;
+    const wasKept = keptAsides.has(turn.id);
     if (!turn.deferred) {
       if (selected.has(turn.id)) excluded.add(turn.id); else excluded.delete(turn.id);
       if (!selected.has(turn.id) && result.fidelity[turn.id]) fidelity[turn.id] = result.fidelity[turn.id];
@@ -733,7 +773,11 @@ function applyTurnSelection(choices: FilterTurn[], result: TurnSelection, prefla
     if (preflags.has(turn.id)) {
       if (selected.has(turn.id)) keptAsides.delete(turn.id); else keptAsides.add(turn.id);
     }
+    // Count each turn once, even when changing mode also clears an aside flag.
+    if (wasKept !== keptAsides.has(turn.id) || !!turn.filtered !== excluded.has(turn.id) ||
+        !!turn.fullProse !== fullProse.has(turn.id) || turn.fidelity !== fidelity[turn.id] || turn.textMode !== textModes[turn.id]) changes++;
   }
+  return changes;
 }
 
 const RECOVERY_SOURCE_GUIDANCE = "Re-read project files for their current contents. Prefer lookup for what was observed earlier or to avoid repeating slow external research or expensive computations; cheap local rereads and recomputations remain reasonable.";
@@ -851,6 +895,7 @@ function buildMechanicalSummary(opts: {
   spanReadPositions?: ReadPosition[];
   spanExpansionAnchors?: ExpansionAnchor[];
   expansionTargets?: ExpansionTarget[]; // output: final visible fragments and internal provenance
+  previewRows?: CheckpointRow[]; // UI only: never added to a checkpoint or revision
   filteredTurnIds?: string[];
   fullProseTurnIds?: Set<string>;
   textModes?: TurnTextModes;
@@ -938,9 +983,15 @@ function buildMechanicalSummary(opts: {
     opts.notify(`transparent-compact: FULL PROSE alone is ${fullProseChars.toLocaleString()} chars (budget ${maxChars.toLocaleString()}); it is kept un-capped`);
   if (maxChars !== undefined && nativeChars > maxChars)
     opts.notify(`transparent-compact: full-fidelity turns alone are ~${nativeChars.toLocaleString()} estimated chars (budget ${maxChars.toLocaleString()}); they are kept un-capped.`);
+  const owners = opts.previewRows && allSpans.map((): (string | null)[] => []);
   const capped = capSpans(allSpans, maxChars === undefined ? undefined : Math.max(500, maxChars - overhead), dictionaryCost, guidance,
-    anchors && ((span, index, text, calls) => {
-      for (const anchor of anchors[span].get(index) ?? []) {
+    (anchors || owners) && ((span, index, text, calls, outputIndex) => {
+      if (owners) {
+        // A folded tool prefix can join rows. Only an unambiguous owner is editable.
+        const rows = owners[span], id = allSpans[span].turnIds?.[index] ?? null;
+        rows[outputIndex] = outputIndex === rows.length || rows[outputIndex] === id ? id : null;
+      }
+      for (const anchor of anchors?.[span].get(index) ?? []) {
         if (anchor.source.kind === "prose" && text === allSpans[span].lines[index]) continue;
         const display = anchor.callIndex === undefined ? text : calls?.find((call) => call.index === anchor.callIndex)?.text;
         if (display) opts.expansionTargets?.push({ text: display, source: anchor.source });
@@ -948,22 +999,9 @@ function buildMechanicalSummary(opts: {
     }), displayLines);
   const capChange = capped.trimmed.some(Boolean) ? "trimmed" : capped.tightened.some(Boolean) ? "tightened" : undefined;
 
-  const blocks: string[] = [];
-  if (base) blocks.push(`${baseOpen}\n${base.summary.replace(/\n+$/, "")}\n${BASE_CLOSE}`);
-  capped.lines.forEach((lines, i) => {
-    const s = allSpans[i];
-    const trimmed = capped.trimmed[i];
-    const open = spanOpen(i + 1, s.at, s.reason, coversOf(s));
-    const attributes = (capped.tightened[i] ? TIGHTENED_ATTR : "") + (trimmed ? SPAN_TRIMMED_ATTR : "");
-    blocks.push([
-      attributes ? `${open.slice(0, -1)}${attributes}>` : open,
-      ...(trimmed ? [guidance(SPAN_TRIMMED_NOTE)] : []),
-      ...lines,
-      SPAN_CLOSE,
-    ].join("\n"));
-  });
-
   const parts: string[] = [];
+  const { previewRows } = opts;
+  const partOwners = previewRows && new Map<number, string>();
   parts.push("## Verbatim compaction checkpoint");
   parts.push(CHECKPOINT_EXPLANATION);
   if (opts.filteredTurnIds?.length) parts.push(FILTER_EXPLANATION);
@@ -984,7 +1022,22 @@ function buildMechanicalSummary(opts: {
   parts.push("");
   parts.push(SECTION_HEADER);
   parts.push("");
-  parts.push(blocks.length > 0 ? blocks.join("\n\n") : guidance("(no user or assistant prose in these spans — use context_lookup)"));
+  if (base) parts.push(`${baseOpen}\n${base.summary.replace(/\n+$/, "")}\n${BASE_CLOSE}`);
+  if (!base && !capped.lines.length) parts.push(guidance("(no user or assistant prose in these spans — use context_lookup)"));
+  capped.lines.forEach((lines, i) => {
+    if (base || i) parts.push("");
+    const s = allSpans[i], trimmed = capped.trimmed[i];
+    const open = spanOpen(i + 1, s.at, s.reason, coversOf(s));
+    const attributes = (capped.tightened[i] ? TIGHTENED_ATTR : "") + (trimmed ? SPAN_TRIMMED_ATTR : "");
+    parts.push(attributes ? `${open.slice(0, -1)}${attributes}>` : open);
+    if (trimmed) parts.push(guidance(SPAN_TRIMMED_NOTE));
+    lines.forEach((text, index) => {
+      const id = owners?.[i][index];
+      if (id) partOwners?.set(parts.length, id);
+      parts.push(text);
+    });
+    parts.push(SPAN_CLOSE);
+  });
   // The location dictionary stays above the LAST checkpoint line; everything
   // after that line is Pi's verbatim tail.
   const locationTable = dictionary(capped.locationIds);
@@ -997,6 +1050,7 @@ function buildMechanicalSummary(opts: {
   const summary = parts.join("\n");
   if (native.size && !opts.slots) throw new Error("Missing full-fidelity placement output.");
   opts.slots?.push(...locateSlots(summary, rendered.markers, fidelity));
+  if (previewRows) parts.forEach((text, i) => previewRows.push({ text, turnId: partOwners?.get(i) }));
   return { summary, capChange };
 }
 
@@ -1496,8 +1550,8 @@ export default function (pi: ExtensionAPI) {
     warnedLegacySummary.add(sessionId);
     ctx.ui.notify("transparent-compact: the saved summary compaction setting is no longer supported. New checkpoints are verbatim; existing summaries remain readable.", "warning");
   };
-  // Only bridge a specific /filter-later (or /fl) submission to its actual persisted user
-  // message. The next input clears a failed/handled submission, so it cannot
+  // Only bridge a specific /fl submission to its persisted user message.
+  // The next input clears a failed/handled submission, so it cannot
   // accidentally flag a later ordinary prompt. Durable state uses raw entries.
   let requestedAside: { sessionId: string; text: string } | undefined;
   let asideInputSession: string | undefined;
@@ -1598,10 +1652,10 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  for (const name of ["filter-later", "fl"]) pi.registerCommand(name, {
+  pi.registerCommand("fl", {
     description: "Submit a normal user turn pre-flagged for future checkpoint filtering",
     handler: async (args, ctx) => {
-      if (!args.trim()) { ctx.ui.notify(`Usage: /${name} <message>`, "error"); return; }
+      if (!args.trim()) { ctx.ui.notify("Usage: /fl <message>", "error"); return; }
       if (!ctx.isIdle() || ctx.hasPendingMessages()) {
         ctx.ui.notify("Wait until the agent is idle and queued messages have been handled before submitting an aside.", "warning"); return;
       }
@@ -1629,30 +1683,31 @@ export default function (pi: ExtensionAPI) {
       }
       const entries = ctx.sessionManager.getBranch();
       const compaction = latestVerbatimCompaction(entries);
+      if (!compaction && !reads) {
+        ctx.ui.notify("No verbatim checkpoint on this branch. Run /compact first, then /filter-turns.", "error"); return;
+      }
       const catalog = readCatalog(entries, ctx.cwd);
       let retention = readRetentionState(entries, ctx, catalog);
-      if (!compaction) {
-        if (!reads) { ctx.ui.notify("/filter-turns requires an existing verbatim checkpoint. Use /compact-filtered to create one.", "error"); return; }
-        const sessionId = ctx.sessionManager.getSessionId(), leafId = ctx.sessionManager.getLeafId();
-        const result = await pickRetainedReads(ctx, catalog, retention, new Set(), new AbortController().signal);
-        if (!result) return;
-        if (ctx.sessionManager.getSessionId() !== sessionId || ctx.sessionManager.getLeafId() !== leafId || !ctx.isIdle() || ctx.hasPendingMessages()) {
-          ctx.ui.notify("Session changed; retention update cancelled.", "warning"); return;
-        }
-        if (JSON.stringify(result) === JSON.stringify(retention)) {
-          ctx.ui.notify("No read-retention changes.", "info"); return;
-        }
-        pi.appendEntry(READ_RETENTION_ENTRY, result);
-        ctx.ui.notify("Read retention saved for future verbatim compactions.", "info"); return;
-      }
-      const canonical = compaction.details as { span: StoredSpan; readRetention: ReadRetention };
-      if (!canonical.span) {
-        ctx.ui.notify("This checkpoint has no editable canonical spans. Use /compact-filtered first.", "error"); return;
-      }
-      const sessionId = ctx.sessionManager.getSessionId();
-      const revisionId = latestFilterRevision(entries)?.id;
+      const readChanges = (result: ReadRetention) => catalog.filter(({ path }) => result.overrides[path] !== retention.overrides[path]).length;
+      const sessionId = ctx.sessionManager.getSessionId(), leafId = ctx.sessionManager.getLeafId();
       const signal = new AbortController().signal;
       try {
+        if (!compaction) {
+          const result = await pickRetainedReads(ctx, catalog, retention, new Set(), signal);
+          if (!result) return;
+          if (ctx.sessionManager.getSessionId() !== sessionId || ctx.sessionManager.getLeafId() !== leafId || !ctx.isIdle() || ctx.hasPendingMessages()) {
+            ctx.ui.notify("Session changed; retention update cancelled.", "warning"); return;
+          }
+          const changes = readChanges(result);
+          if (!changes) { ctx.ui.notify("No read-retention changes.", "info"); return; }
+          const restore = saveContextEdit(pi, ctx, command, changes, () => pi.appendEntry(READ_RETENTION_ENTRY, result));
+          ctx.ui.notify(`Read retention saved for future verbatim compactions.\n${restore}`, "info"); return;
+        }
+        const canonical = compaction.details as { span: StoredSpan; readRetention: ReadRetention };
+        if (!canonical.span) {
+          ctx.ui.notify(`This checkpoint has no editable spans. Run /compact first, then ${command}.`, "error"); return;
+        }
+        const revisionId = latestFilterRevision(entries)?.id;
         const previousExcluded = filteredTurns(entries), previousKept = keptAsideTurns(entries);
         const excluded = new Set(previousExcluded), keptAsides = new Set(previousKept);
         const previousFidelity = turnFidelities(entries), fidelity = { ...previousFidelity }, slots: TurnSlot[] = [];
@@ -1673,16 +1728,9 @@ export default function (pi: ExtensionAPI) {
         const choices = filterChoices(entries, collectBaseAndSpans(entries).spans, excluded,
           compaction.firstKeptEntryId, selectedReads(catalog, retention), proposed,
           { maxUserPromptChars, maxAssistantProseChars, full: previousFullProse });
-        const sameModes = (current: Record<string, string>, previous: Record<string, string>) =>
-          Object.keys(current).length === Object.keys(previous).length && Object.entries(previous).every(([id, mode]) => current[id] === mode);
-        const unchanged = (pruned: Set<string>, kept: Set<string>, modes: TurnFidelities, restored: Set<string>, text: TurnTextModes) =>
-          pruned.size === previousExcluded.length && previousExcluded.every((id) => pruned.has(id)) &&
-          kept.size === previousKept.length && previousKept.every((id) => kept.has(id)) &&
-          restored.size === previousFullProse.size && [...previousFullProse].every((id) => restored.has(id)) &&
-          sameModes(modes, previousFidelity) && sameModes(text, previousTextModes);
         const renderCheckpoint = (pruned: Set<string>, modes: TurnFidelities, restored: Set<string>, text: TurnTextModes,
-          placements: TurnSlot[], preview: boolean, expansionTargets?: ExpansionTarget[]) => buildMechanicalSummary({
-          reason: canonical.span.reason, branchEntries: entries,
+          placements: TurnSlot[], preview: boolean, expansionTargets?: ExpansionTarget[], previewRows?: CheckpointRow[]) => buildMechanicalSummary({
+          reason: canonical.span.reason, branchEntries: entries, previewRows,
           now: canonical.span.at, rebuildExisting: true, spanLines: [], filteredTurnIds: [...pruned],
           fullProseTurnIds: restored, textModes: text, fidelity: modes, slots: placements, expansionTargets,
           firstKeptEntryId: compaction.firstKeptEntryId,
@@ -1698,14 +1746,33 @@ export default function (pi: ExtensionAPI) {
         const saved = latestFilterRevision(entries)?.data ?? { summary: compaction.summary,
           slots: (compaction.details as { slots?: TurnSlot[] }).slots };
         let baseline: Promise<ContextEstimate | undefined> | undefined;
-        const estimateSelection = async (selection: TurnSelection): Promise<ContextEstimate> => {
-          baseline ??= Promise.resolve().then(() => measure(saved.summary, saved.slots ?? [], previousFidelity, new Set(previousExcluded))).catch(() => undefined);
+        const prepareDraft = (selection: TurnSelection) => {
           const pruned = new Set(previousExcluded), kept = new Set(previousKept), modes = { ...previousFidelity }, placements: TurnSlot[] = [];
           const restored = new Set(previousFullProse), text = { ...previousTextModes };
-          applyTurnSelection(choices, selection, preflags, pruned, kept, modes, restored, text);
+          const changes = applyTurnSelection(choices, selection, preflags, pruned, kept, modes, restored, text);
+          const render = (rows?: CheckpointRow[]) => renderCheckpoint(pruned, modes, restored, text, placements, true, undefined, rows);
+          return { pruned, modes, placements, render, unchanged: !changes && !retainedReadsChanged };
+        };
+        // The preview updates synchronously on edits. Reuse that render for the
+        // queued estimate, without collecting document rows for ordinary browsing.
+        let preview: { key: string; draft: ReturnType<typeof prepareDraft>; result: ReturnType<typeof renderCheckpoint> } | undefined;
+        const previewCheckpoint = (selection: TurnSelection) => {
+          const draft = prepareDraft(selection), rows: CheckpointRow[] = [];
+          preview = { key: JSON.stringify(selection), draft, result: draft.render(rows) };
+          return rows;
+        };
+        const estimateSelection = async (selection: TurnSelection, checkpointPreview: boolean): Promise<ContextEstimate> => {
+          baseline ??= Promise.resolve().then(() => measure(saved.summary, saved.slots ?? [], previousFidelity, new Set(previousExcluded))).catch(() => undefined);
+          const cached = preview && preview.key === JSON.stringify(selection) ? preview : undefined;
+          const draft = cached?.draft ?? prepareDraft(selection);
+          const { pruned, modes, placements } = draft;
           const original = await baseline;
-          if (unchanged(pruned, kept, modes, restored, text) && !retainedReadsChanged) return { ...(original ?? measure(saved.summary, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
-          const { summary, capChange } = renderCheckpoint(pruned, modes, restored, text, placements, true);
+          // The picker reports actual context when saving would be a no-op.
+          // The checkpoint reader always shows a fresh rendering under today's
+          // limits, even after undo or restoring the last changed turn.
+          if (draft.unchanged && !checkpointPreview)
+            return { ...(original ?? measure(saved.summary, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
+          const { summary, capChange } = cached?.result ?? draft.render();
           const estimated = measure(summary, placements, modes, pruned, capChange !== undefined);
           return { ...estimated, delta: original ? estimated.tokens - original.tokens : undefined,
             noticeDelta: original?.noticeTokens && estimated.noticeTokens ? {
@@ -1713,17 +1780,20 @@ export default function (pi: ExtensionAPI) {
               fidelity: Boolean(Object.keys(previousFidelity).length) === Boolean(Object.keys(modes).length) ? 0 : estimated.noticeTokens.fidelity - original.noticeTokens.fidelity,
             } : undefined };
         };
+        let changes: number;
         if (reads) {
           const result = await pickRetainedReads(ctx, catalog, retention, excluded, signal, textModes);
           if (!result) return;
-          retention = result;
+          changes = readChanges(result);
+          if (changes) retention = result;
           retainedReadsChanged = retentionDiffers(retention);
         } else {
-          const result = await pickFilteredTurns(ctx, choices, signal, estimateSelection, retainedReadsChanged);
+          const result = await pickFilteredTurns(ctx, choices, signal, estimateSelection, retainedReadsChanged,
+            { entries, locations: checkpointLocations(entries), previewCheckpoint });
           if (result === undefined) return;
-          applyTurnSelection(choices, result, preflags, excluded, keptAsides, fidelity, fullProse, textModes);
+          changes = applyTurnSelection(choices, result, preflags, excluded, keptAsides, fidelity, fullProse, textModes);
         }
-        if (unchanged(excluded, keptAsides, fidelity, fullProse, textModes) && !retainedReadsChanged) {
+        if (!changes && !retainedReadsChanged) {
           ctx.ui.notify("No checkpoint context changes.", "info"); return;
         }
         const expansionTargets: ExpansionTarget[] = [];
@@ -1731,61 +1801,25 @@ export default function (pi: ExtensionAPI) {
         if (fullProse.size || Object.keys(fidelity).length) checkContextBudget(estimateCheckpoint(pi, ctx, {
           entries, boundary: compaction.firstKeptEntryId, summary, slots, fidelity, filtered: excluded.size > 0,
         }), fullProse.size > 0);
-        const current = ctx.sessionManager.getBranch(), leafId = entries.at(-1)?.id;
+        const current = ctx.sessionManager.getBranch();
         if (ctx.sessionManager.getSessionId() !== sessionId || latestVerbatimCompaction(current)?.id !== compaction.id ||
             latestFilterRevision(current)?.id !== revisionId || ctx.sessionManager.getLeafId() !== leafId || !ctx.isIdle() || ctx.hasPendingMessages()) {
           ctx.ui.notify("Session/checkpoint changed; filtering update cancelled.", "warning"); return;
         }
-        pi.appendEntry(FILTER_REVISION_ENTRY, { compactionId: compaction.id, summary, readRetention: retention, expansionTargets,
+        const revision: FilterRevision = { compactionId: compaction.id, summary, readRetention: retention, expansionTargets,
           filteredTurnIds: [...excluded], keptAsideTurnIds: [...keptAsides],
           ...(Object.keys(textModes).length ? { textModes } : {}),
           ...(fullProse.size ? { fullProseTurnIds: [...fullProse] } : {}),
-          ...(Object.keys(fidelity).length ? { fidelity, slots } : {}) } satisfies FilterRevision);
+          ...(Object.keys(fidelity).length ? { fidelity, slots } : {}) };
+        const restore = saveContextEdit(pi, ctx, command, changes, () => pi.appendEntry(FILTER_REVISION_ENTRY, revision));
         const notice = capMode === "warn" && capChange ? `\n${capNoticeText(capChange)}` : "";
-        ctx.ui.notify(`Checkpoint context updated. No additional history compacted; recent messages and boundary unchanged.${notice}`, "info");
+        ctx.ui.notify(`Checkpoint context updated. No additional history compacted; recent messages and boundary unchanged.${notice}\n${restore}`, "info");
       } catch (error) {
         ctx.ui.notify(`Checkpoint context update cancelled: ${errMsg(error)}`, "error");
       }
     },
   };
 
-  pi.registerCommand("compact-filtered", {
-    description: "Run ordinary compaction, then open checkpoint turn controls",
-    handler: async (args, ctx) => {
-      if (args.trim()) { ctx.ui.notify("Usage: /compact-filtered", "error"); return; }
-      if (ctx.mode !== "tui" || !ctx.hasUI) {
-        ctx.ui.notify("/compact-filtered requires the interactive terminal UI.", "error"); return;
-      }
-      if (!ctx.isIdle() || ctx.hasPendingMessages()) {
-        ctx.ui.notify("Wait until the agent is idle and queued messages have been handled before filtering turns.", "warning"); return;
-      }
-      const sessionId = ctx.sessionManager.getSessionId(), leafId = ctx.sessionManager.getLeafId();
-      try {
-        // compact() is callback-based. Wait for completion, not merely dispatch,
-        // so the editor sees the saved checkpoint and the host is idle again.
-        const result = await new Promise<{ summary: string; firstKeptEntryId: string }>((resolve, reject) => {
-          ctx.compact({ onComplete: resolve, onError: reject });
-        });
-        const entries = ctx.sessionManager.getBranch(), current = latestVerbatimCompaction(entries);
-        if (ctx.sessionManager.getSessionId() !== sessionId || !current || current.summary !== result.summary ||
-            current.firstKeptEntryId !== result.firstKeptEntryId || (leafId && !entries.some((entry) => entry.id === leafId))) {
-          ctx.ui.notify("Session/checkpoint changed; turn controls not opened.", "warning"); return;
-        }
-      } catch (error) {
-        // These are Pi's current no-op outcomes, not general compaction failures.
-        // Only an unchanged session with an existing checkpoint can be edited.
-        const noOp = error instanceof Error && (error.message === "Already compacted" || error.message === "Nothing to compact (session too small)");
-        if (!noOp || ctx.sessionManager.getSessionId() !== sessionId || ctx.sessionManager.getLeafId() !== leafId ||
-            !latestVerbatimCompaction(ctx.sessionManager.getBranch())) {
-          ctx.ui.notify(`Compaction before turn editing failed: ${errMsg(error)}`, "error"); return;
-        }
-      }
-      flushCapNotice(ctx);
-      // The common editor rechecks idle/UI/method state. Escape here leaves the
-      // already completed compaction intact; only the proposed revision is lost.
-      await filterTurns.handler("", ctx);
-    },
-  });
   pi.registerCommand("filter-turns", filterTurns);
   pi.registerCommand("retain-reads", {
     description: "Choose retained file reads: off, first or latest; preview full outputs",

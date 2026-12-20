@@ -50,7 +50,10 @@ module.exports = async function (h) {
   assert.deepEqual(shortened.trimmed, [false]);
 
   const adjacent = freeze([span([{ calls: [command("one")] }, { calls: [command("two")] }])]);
-  const grouped = capSpans(adjacent, chars(adjacent) - 1);
+  const positions = [];
+  const grouped = capSpans(adjacent, chars(adjacent) - 1, undefined, undefined,
+    (span, index, text, calls, outputIndex) => positions.push([index, outputIndex]));
+  assert.deepEqual(positions, [[0, 0], [1, 0]], "both source rows contribute to the same displayed checkpoint row");
   assert.equal(grouped.lines[0].length, 1);
   assert.equal(grouped.lines[0][0], adjacent[0].lines[0] + "; " + adjacent[0].lines[1].slice("[Tools]: ".length));
   assert.deepEqual(grouped.trimmed, [false]);

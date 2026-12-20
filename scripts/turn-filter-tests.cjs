@@ -3,18 +3,18 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 
 module.exports = async function ({ factory, load, SessionManager, root, makeContext, user, assistant, text, toolCall, jiti, piRoot, saveSession, searchTool }) {
-  console.log("== Compact-filtered: ordinary compaction first, shared editor, no-op fallback and independent cancellation ==");
+  console.log("== Turn filtering: require an editable checkpoint, never trigger compaction ==");
   const { FILTER_MARKER, FILTER_EXPLANATION, PREFLAG_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns, filterSpans } = await jiti.import(path.resolve(__dirname, "../extensions/lib/turn-filter.ts"));
   const { capSpans } = await jiti.import(path.resolve(__dirname, "../extensions/lib/checkpoint-cap.ts"));
   const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
   const { sessionEntryToContextMessages, buildSessionProjection } = await jiti.import("@earendil-works/pi-coding-agent");
   const key = { up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", enter: "\r", esc: "\x1b", end: "\x1b[F", home: "\x1b[H" };
   const kb = { matches: (data, action) => data === key[action.split(".").at(-1).replace("confirm", "enter").replace("cancel", "esc")] };
-  const interact = (actions) => async (factory) => {
+  const interact = (actions, rows = 18, columns = 100) => async (factory) => {
     let settled = false, result;
-    const component = factory({ terminal: { rows: 18 }, requestRender() {} },
+    const component = factory({ terminal: { rows }, requestRender() {} },
       { fg: (_color, s) => s, bg: (_color, s) => s, bold: (s) => s }, kb, (value) => { settled = true; result = value; });
-    const render = (width = 100) => {
+    const render = (width = columns) => {
       const lines = component.render(width);
       for (const line of lines) assert(visibleWidth(line) <= width);
       return lines.join("\n");
@@ -55,7 +55,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     return { ...c, id };
   };
   const edit = async (actions, context = ctx, extension = ext) => {
-    context.ui.custom = interact(actions);
+    context.ui.custom = interact(["z", ...actions]); // Unfold for per-turn actions.
     await extension.commands["filter-turns"].handler("", context);
   };
   const project = (extension = ext, session = manager) => {
@@ -64,56 +64,66 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   };
   const isCheckpoint = (m) => m.role === "custom" && m.customType === "transparent-compact:checkpoint";
   const summary = () => project().filter(isCheckpoint).map((m) => m.content).join("\n");
+  const command = ext.commands["filter-turns"];
+  let unexpectedPickerCalls = 0;
+  const noPicker = () => { unexpectedPickerCalls++; throw new Error("picker must not open"); };
+  ctx.ui.custom = noPicker;
+  ctx.compact = () => assert.fail("filtering must never initiate compaction");
+  const requireCompaction = async () => {
+    const before = JSON.stringify(manager.getBranch());
+    await command.handler("", ctx);
+    const [message, level] = notices.pop();
+    assert.equal(level, "error");
+    assert.match(message, /\/compact\s/, "direct the user to Pi's built-in compaction command");
+    assert.equal(unexpectedPickerCalls, 0);
+    assert.equal(JSON.stringify(manager.getBranch()), before);
+  };
+  await requireCompaction();
+  manager.appendCompaction("Legacy checkpoint", tail, 1000, { kind: "mech-compact" }, true);
+  await requireCompaction();
+  manager.branch(tail);
   const older = await compact([first, call, read], split, "manual", { read: new Set(["ASIDE.md"]), written: new Set(), edited: new Set() });
   assert(older.summary.includes("LOW_VALUE_STARTUP_OUTPUT"));
   assert(older.details.span.turnIds.every((id) => id === first));
-  const command = ext.commands["compact-filtered"];
-
-  let requested;
-  ctx.compact = (options) => { requested = options; };
-  const pending = command.handler("", ctx);
-  assert(requested && requested.customInstructions === undefined, "no special compaction instructions or hook protocol");
-  requested.onError(new Error("Compaction cancelled")); await pending;
   for (const bad of [{ mode: "rpc" }, { mode: "json" }, { mode: "print" }, { hasUI: false },
     { isIdle: () => false }, { hasPendingMessages: () => true }]) {
-    requested = undefined; await command.handler("", { ...ctx, ...bad }); assert.equal(requested, undefined);
+    await command.handler("", { ...ctx, ...bad });
   }
-  requested = undefined; await command.handler("unexpected", ctx); assert.equal(requested, undefined);
-  manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
-  const legacyPending = command.handler("", ctx);
-  assert(requested, "a retired summary selection cannot block ordinary compaction");
-  requested.onError(new Error("Compaction cancelled")); await legacyPending;
-  manager.branch(older.id);
+  await command.handler("unexpected", ctx);
+  assert.equal(unexpectedPickerCalls, 0, "invalid commands never open the editor");
+  assert.equal(manager.getLeafId(), older.id);
 
-  // A no-op opens the old checkpoint, but its split turn remains locked.
-  ctx.compact = (options) => options.onError(new Error("Already compacted"));
-  ctx.ui.custom = interact([" ", "enter", (screen) => assert(screen.includes("No filtering changes")), "esc", "esc"]);
+  // A split turn stays locked but inspection can follow the response across the retained tail.
+  let lockedStart, lockedEnd, lockedCheckpoint;
+  ctx.ui.custom = interact(["c", "x", (screen) => { lockedCheckpoint = screen; }, "esc",
+    "z", "e", "d", (screen) => { lockedStart = screen; }, "end", (screen) => { lockedEnd = screen; }, "esc",
+    " ", "enter", (screen) => assert(screen.includes("No filtering changes")), "esc", "esc"]);
   const beforeLocked = JSON.stringify(manager.getBranch());
   await command.handler("", ctx);
+  assert(lockedCheckpoint.includes("LOW_VALUE_STARTUP") && lockedCheckpoint.includes("Turn 1 · Locked"));
+  assert(lockedStart.includes("LOW_VALUE_STARTUP") && lockedStart.includes("LOW_VALUE_PROSE"));
+  assert(lockedEnd.includes("LOW_VALUE_AFTER_SPLIT") && !/PAYLOAD|LOW_VALUE_STARTUP_OUTPUT|USEFUL_AGENT/.test(lockedEnd));
   assert.equal(JSON.stringify(manager.getBranch()), beforeLocked);
 
-  // The new checkpoint is persisted before the picker starts. Escape only
-  // cancels the editor, not the already completed compaction.
-  let completed;
-  ctx.compact = (options) => {
-    assert.equal(options.customInstructions, undefined);
-    void compact([split, write, useful, usefulAgent], tail, "manual", { read: new Set(["kept.ts"]), written: new Set(["aside-only.ts"]), edited: new Set() })
-      .then((c) => { completed = c; options.onComplete(c); }, options.onError);
-  };
-  ctx.ui.custom = async (factory) => {
-    assert(completed && manager.getBranch().at(-1).id === completed.id, "picker sees the committed checkpoint");
-    return interact(["esc"])(factory);
-  };
-  const beforeCompact = JSON.stringify(manager.getBranch());
-  await command.handler("", ctx);
-  assert.equal(JSON.stringify(manager.getBranch().slice(0, -1)), beforeCompact);
-  assert.equal(manager.getBranch().at(-1).id, completed.id);
+  const completed = await compact([split, write, useful, usefulAgent], tail, "manual",
+    { read: new Set(["kept.ts"]), written: new Set(["aside-only.ts"]), edited: new Set() });
   assert(completed.summary.includes("LOW_VALUE_AFTER_SPLIT") && !completed.details.filteredTurnIds);
-  assert.equal(manager.getBranch().filter((e) => e.customType === FILTER_REVISION_ENTRY).length, 0);
-
-  // Both current Pi no-op outcomes share the same editor, not another compaction.
-  ctx.compact = (options) => options.onError(new Error("Nothing to compact (session too small)"));
-  ctx.ui.custom = interact(["right", "down", " ", " ", "enter", (screen) => assert(screen.includes("LOW_VALUE_STARTUP")),
+  console.log("== Live checkpoint: exact rendered rows, pruning across spans, retained reads and isolated drafts ==");
+  // At this width no checkpoint line wraps. Compare the actual document, not
+  // the editor's own heading, hints or padding, with the persisted summaries.
+  const snapshots = {};
+  const capture = (name) => (screen) => {
+    const lines = screen.split("\n"), dividers = lines.flatMap((line, i) => line.startsWith("├") ? [i] : []);
+    snapshots[name] = lines.slice(dividers[0] + 1, dividers[1]).map((line) => line.slice(2, -2).trimEnd()).join("\n").trimEnd();
+  };
+  const displayed = (summary) => summary.split("\n").map((line) => line.trimEnd()).join("\n");
+  ctx.ui.custom = interact(["c", "home", "x", capture("initial"), "]", "down", "x", capture("pruned"),
+    " ", capture("restored"), "esc", "esc"], 80, 1200);
+  await command.handler("", ctx);
+  assert.equal(snapshots.initial, displayed(completed.summary));
+  assert.equal(snapshots.restored, snapshots.initial);
+  assert.equal(manager.getLeafId(), completed.id);
+  ctx.ui.custom = interact(["z", "right", "down", " ", " ", "enter", (screen) => assert(screen.includes("LOW_VALUE_STARTUP")),
     "end", (screen) => { assert(screen.includes("LOW_VALUE_AFTER_SPLIT")); assert(screen.includes("LOW_VALUE_STARTUP_OUTPUT")); },
     "esc", "enter", "home", "enter"]);
   await command.handler("", ctx);
@@ -121,6 +131,12 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.equal(filteredRevision.customType, FILTER_REVISION_ENTRY);
   assert.equal(filteredRevision.data.compactionId, completed.id);
   assert.deepEqual(filteredRevision.data.filteredTurnIds, [first]);
+  assert.equal(snapshots.pruned, displayed(filteredRevision.data.summary));
+  assert(!snapshots.pruned.includes("RECENT_TAIL"));
+  ctx.ui.custom = interact(["c", " ", "]", "x", "r", "esc", "r", "enter"]);
+  await command.handler("", ctx);
+  assert.deepEqual(manager.getLeafEntry().data.filteredTurnIds, [useful], "reviewing from the checkpoint can save a restore and a prune");
+  manager.branch(filteredHead);
   assert(!summary().includes("LOW_VALUE_PROSE") && !summary().includes("LOW_VALUE_AFTER_SPLIT") && !summary().includes("aside-only.ts"));
   assert(summary().includes("LOW_VALUE_STARTUP_OUTPUT") && summary().includes('filtered-turn="true"'), "explicit read retention survives turn pruning");
   assert(summary().includes("USEFUL_USER") && summary().includes("USEFUL_AGENT") && summary().includes("kept.ts"));
@@ -131,39 +147,35 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.deepEqual(completed.details.modifiedFiles, ["aside-only.ts"]);
   assert(ext.handlers.before_agent_start({}, ctx).message.content.includes(FILTER_EXPLANATION));
 
-  // Failures/cancellation must never fall through to editing stale context.
-  let unexpectedPickerCalls = 0;
-  const noPicker = () => { unexpectedPickerCalls++; throw new Error("picker must not open"); };
-  ctx.ui.custom = noPicker;
+  // Changing the active branch or session while reviewing must invalidate the draft.
   const untouched = JSON.stringify(manager.getBranch());
-  for (const message of ["Compaction cancelled", "disk failure", "Nothing to compact due to a different error"]) {
-    ctx.compact = (options) => options.onError(new Error(message)); await command.handler("", ctx);
-    assert.equal(JSON.stringify(manager.getBranch()), untouched);
-  }
-  const empty = SessionManager.inMemory(cwd);
-  await command.handler("", { ...ctx, sessionManager: empty, compact: (options) => options.onError(new Error("Nothing to compact (session too small)")) });
-  assert.equal(empty.getBranch().length, 0, "no checkpoint means no no-op fallback");
-  ctx.compact = (options) => { requested = options; };
-  const branchRace = command.handler("", ctx);
-  manager.branch(older.id); requested.onComplete(completed); await branchRace;
-  manager.branch(filteredHead);
   let currentSession = manager;
   const switchedContext = { ...ctx, get sessionManager() { return currentSession; } };
-  const sessionRace = command.handler("", switchedContext);
-  currentSession = empty; requested.onComplete(completed); await sessionRace;
-  assert(notices.some(([message]) => message.includes("Session/checkpoint changed")));
-  assert.equal(unexpectedPickerCalls, 0, "no picker on failure, cancellation, empty session or session/branch race");
+  for (const change of [() => manager.branch(older.id), () => { currentSession = SessionManager.inMemory(cwd); }]) {
+    await edit([" ", "enter", change, "enter"], switchedContext);
+    assert.match(notices.pop()[0], /Session\/checkpoint changed/);
+    assert.equal(manager.getLeafId(), currentSession === manager ? older.id : filteredHead);
+    manager.branch(filteredHead);
+    assert.equal(JSON.stringify(manager.getBranch()), untouched);
+  }
 
   console.log("== Standalone revisions: persistence, cancellation, raw recovery and subsequent compactions ==");
   const originalTail = project().filter((m) => !isCheckpoint(m));
-  for (const actions of [["esc"], [" ", "enter", "esc", "esc"]]) {
+  for (const actions of [["esc"], [" ", "enter", "esc", "esc", "y"]]) {
     const before = JSON.stringify(manager.getBranch()); await edit(actions); assert.equal(JSON.stringify(manager.getBranch()), before);
   }
   ctx.ui.custom = async () => { throw new Error("UI failed"); };
   await ext.commands["filter-turns"].handler("", ctx); assert.equal(JSON.stringify(manager.getBranch()), untouched);
   manager.branch(filteredHead);
+  const priorProjection = summary();
   await edit([" ", "enter", (screen) => assert(screen.includes("Restore: turn")), "enter"]);
   const restoredHead = manager.getLeafId();
+  const lastPoint = () => manager.getBranch().findLast((e) => e.customType === "transparent-compact:restore-point");
+  const beforeRestore = lastPoint();
+  assert.equal(beforeRestore.parentId, filteredHead, "successive edits bookmark the exact prior revision");
+  manager.branch(beforeRestore.id);
+  assert.equal(summary(), priorProjection);
+  manager.branch(restoredHead);
   assert(summary().includes("LOW_VALUE_STARTUP_OUTPUT") && summary().includes("aside-only.ts"));
   assert(!summary().includes(FILTER_EXPLANATION));
   assert.deepEqual(project().filter((m) => !isCheckpoint(m)), originalTail);
@@ -177,7 +189,22 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.deepEqual(later.details.filteredTurnIds, [first]);
   assert(!later.summary.includes("LOW_VALUE_PROSE") && later.summary.includes("LOW_VALUE_STARTUP_OUTPUT"));
   const file = path.join(root, "filtered-session.jsonl"); saveSession(manager, file);
+  // The first compaction ran after RECENT_TAIL was entered but cut halfway
+  // through the first turn. All three prompts belong to that first group,
+  // even though their canonical rows are distributed over three spans.
+  await edit(["z", "/", "aside-only.ts", "enter", "left", "x", "enter", "enter"]);
+  const groupEdit = manager.getBranch().at(-1);
+  assert.equal(groupEdit.customType, FILTER_REVISION_ENTRY);
+  assert.deepEqual(groupEdit.data.filteredTurnIds, [first, useful, tail]);
+  assert(manager.getLabel(lastPoint().id).includes("2 turns"), "count changes, not the already pruned turn");
+  assert.notEqual(manager.getLabel(lastPoint().id), manager.getLabel(beforeRestore.id));
+  assert(!summary().includes("USEFUL_USER") && summary().includes("LOW_VALUE_STARTUP_OUTPUT"));
+  manager.branch(later.id);
   const reopened = SessionManager.open(file), resumed = load(factory, { current: reopened });
+  assert.equal(reopened.getLabel(beforeRestore.id), manager.getLabel(beforeRestore.id));
+  reopened.branch(beforeRestore.id);
+  assert.equal(project(resumed, reopened).find(isCheckpoint).content, priorProjection);
+  reopened.branch(later.id);
   assert(project(resumed, reopened).find(isCheckpoint).content.includes("LOW_VALUE_STARTUP_OUTPUT"));
   const recovered = await searchTool(resumed, { ...ctx, sessionManager: reopened }, "show_entry", { id: read });
   assert(JSON.stringify(recovered).includes("LOW_VALUE_STARTUP_OUTPUT"));
@@ -261,7 +288,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     assert(screen.includes("* Truncated prose"), "the star has an explanation outside the turns");
   }, "down", "down", "f", (screen) => {
     assert(screen.split("\n").some((line) => line.includes("PROSE+TOOLS") && line.includes("SHORT_UNMARKED_TURN")));
-  }, "esc"], proseCtx, proseExt);
+  }, "esc", "y"], proseCtx, proseExt);
   assert.equal(proseManager.getLeafId(), baselineProse);
   await edit(["f", "enter", "enter"], { ...proseCtx, model: { ...proseCtx.model, contextWindow: 4200, maxTokens: 1 } }, proseExt);
   assert.equal(proseManager.getLeafId(), baselineProse, "restoring prose that cannot fit must not save a revision");
@@ -283,6 +310,9 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.deepEqual(proseManager.getEntry(cappedProse).details.fullProseTurnIds, [longUser, assistantOnly]);
   assert(proseSummary().includes(userLong) && proseSummary().includes(assistantLong), "the overall cap cannot shorten restored prose");
   assert(!proseSummary().includes("SHORT_UNMARKED_TURN"), "the overall cap still trims ordinary turns");
+  proseCtx.ui.custom = interact(["c", "home", capture("capped"), "esc", "esc"], 90, 2000);
+  await proseExt.commands["filter-turns"].handler("", proseCtx);
+  assert.equal(snapshots.capped, displayed(proseManager.getEntry(cappedProse).summary), "preview respects prose protection and the overall cap");
   await edit(["enter", "enter"], proseCtx, proseExt);
   assert.equal(proseManager.getLeafId(), cappedProse, "reopening retained FULL PROSE does not write a revision");
   await edit([" ", " ", "enter", "enter"], proseCtx, proseExt);
@@ -304,13 +334,12 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   asideRef.sendUserMessage = (content) => appendUser(content, "extension");
   const noMessageLeaf = asideManager.getLeafId();
   assert(!asideExt.commands.aside);
-  for (const name of ["filter-later", "fl"]) {
-    await asideExt.commands[name].handler("", asideCtx); assert.equal(notices.at(-1)[0], `Usage: /${name} <message>`);
-    await asideExt.commands[name].handler("busy", { ...asideCtx, isIdle: () => false });
-    await asideExt.commands[name].handler("queued", { ...asideCtx, hasPendingMessages: () => true });
-  }
+  const flag = asideExt.commands.fl;
+  await flag.handler("", asideCtx); assert.equal(notices.at(-1)[0], "Usage: /fl <message>");
+  await flag.handler("busy", { ...asideCtx, isIdle: () => false });
+  await flag.handler("queued", { ...asideCtx, hasPendingMessages: () => true });
   assert.equal(asideManager.getLeafId(), noMessageLeaf);
-  await asideExt.commands["filter-later"].handler("PREFLAGGED_USER", asideCtx);
+  await flag.handler("PREFLAGGED_USER", asideCtx);
   const asideUser = asideManager.getLeafId();
   assert.deepEqual([...preflaggedTurns(asideManager.getBranch())], [asideUser]);
   const asideAgent = asideManager.appendMessage(assistant([text("PREFLAGGED_AGENT"), toolCall("read", { path: "ASIDE.md" }, "preflag-read")], "toolUse"));
@@ -416,7 +445,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert(replacementResult.compaction.summary.includes("explicit replacement"));
   assert.deepEqual(replacementResult.compaction.details.span.turnIds, [da, da, db, db]);
 
-  console.log("== Actual Pi: compact then edit, both no-op paths, cancellation, automatic inheritance and provider requests ==");
+  console.log("== Actual Pi: separate compaction and editing, cancellation, automatic inheritance and provider requests ==");
   const fs = require("node:fs"), scenario = require("./reorientation-fixture.cjs");
   const { ModelRuntime } = await jiti.import("@earendil-works/pi-coding-agent");
   const { AssistantMessageEventStream } = await jiti.import("@earendil-works/pi-ai");
@@ -448,23 +477,53 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
       return interact(["esc"])(factory);
     } };
     await session.bindExtensions({ mode: "tui", uiContext: runtimeUi });
-    await session.prompt("/compact-filtered");
-    assert.equal(pickerCalls, 1); assert.equal(requests.length, 0);
+    const beforeCompact = runtimeManager.getLeafId();
+    await session.prompt("/filter-turns");
+    assert.equal(runtimeManager.getLeafId(), beforeCompact, "filtering before compaction leaves the branch untouched");
+    await session.compact();
+    assert.equal(pickerCalls, 0, "neither an uncompacted session nor ordinary compaction opens the picker");
     const checkpoint = runtimeManager.getBranch().at(-1);
     assert.equal(checkpoint.type, "compaction"); assert(checkpoint.summary.includes("RUNTIME_LOW_VALUE"));
-    assert(!checkpoint.details.filteredTurnIds, "Escape leaves an ordinary completed compaction");
-    runtimeUi.custom = interact([" ", " ", "enter", "enter"]);
-    await session.prompt("/compact-filtered"); // Already compacted, checkpoint is the leaf.
+    await session.prompt("/filter-turns");
+    assert.equal(pickerCalls, 1); assert.equal(requests.length, 0);
+    assert.equal(runtimeManager.getLeafId(), checkpoint.id, "Escape leaves the completed checkpoint unchanged");
+    runtimeUi.custom = interact(["e", "x", "enter", "enter", "enter"]);
+    await session.prompt("/filter-turns");
     const revision = runtimeManager.getBranch().at(-1);
     assert.equal(revision.data.compactionId, checkpoint.id); assert.deepEqual(revision.data.filteredTurnIds, [asideId]);
     assert.equal(runtimeManager.getBranch().filter((e) => e.type === "compaction").length, 1);
     runtimeUi.custom = interact(["esc"]);
-    await session.prompt("/compact-filtered"); // Nothing to compact, revision is the leaf.
+    await session.prompt("/filter-turns");
     assert.equal(runtimeManager.getLeafId(), revision.id);
     await session.prompt("Continue the useful task.");
     assert.equal(requests.length, 1);
     assert(!JSON.stringify(requests[0]).includes("RUNTIME_LOW_VALUE"));
     assert(JSON.stringify(requests[0]).includes("KEEP_RUNTIME_23") && JSON.stringify(requests[0]).includes(FILTER_EXPLANATION));
+    const editedLeaf = runtimeManager.getLeafId();
+    const { TreeSelectorComponent, initTheme } = await jiti.import("@earendil-works/pi-coding-agent");
+    const { KeybindingsManager } = await jiti.import(path.join(piRoot, "dist/core/keybindings.js"));
+    const { getKeybindings, setKeybindings } = await jiti.import("@earendil-works/pi-tui");
+    const previousKeys = getKeybindings();
+    let point;
+    try {
+      initTheme("dark", false);
+      setKeybindings(KeybindingsManager.create(runtimeCwd));
+      const tree = new TreeSelectorComponent(runtimeManager.getTree(), editedLeaf, 24,
+        (id) => { point = runtimeManager.getEntry(id); }, () => assert.fail("tree selection cancelled"));
+      tree.handleInput("\x0c"); // Ctrl-L, labelled entries only
+      tree.handleInput("\r");
+    } finally { setKeybindings(previousKeys); }
+    assert.equal(point.parentId, checkpoint.id);
+    assert(runtimeManager.getLabel(point.id).includes("Before /filter-turns"));
+    assert(!JSON.stringify(requests[0]).includes(runtimeManager.getLabel(point.id)));
+    const back = await session.navigateTree(point.id, { summarize: false });
+    assert(!back.cancelled && !back.editorText && !back.summaryEntry);
+    assert.equal(runtimeManager.getLeafId(), point.id);
+    await session.prompt("Continue without the edit.");
+    assert(JSON.stringify(requests.at(-1)).includes("RUNTIME_LOW_VALUE"));
+    assert(!JSON.stringify(requests.at(-1)).includes(FILTER_EXPLANATION));
+    await session.navigateTree(editedLeaf, { summarize: false });
+    assert(runtimeManager.getBranch().some((entry) => entry.id === revision.id));
 
     let unsubscribe;
     const settled = new Promise((resolve, reject) => {
@@ -484,7 +543,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     assert.deepEqual(autoCheckpoint.details.filteredTurnIds, [asideId, runtimeAsideId]);
     assert(!JSON.stringify(requests.at(-1)).includes("RUNTIME_PREFLAGGED_TURN"));
     const count = runtimeManager.getBranch().filter((e) => e.type === "compaction").length, requestsBefore = requests.length;
-    runtimeUi.custom = interact([" ", "down", "down", "down", " ", "enter", "enter"]);
+    runtimeUi.custom = interact(["z", " ", "down", "down", "down", "down", " ", "enter", "enter"]);
     await session.prompt("/filter-turns");
     assert.deepEqual(runtimeManager.getBranch().at(-1).data.filteredTurnIds, []);
     assert.deepEqual(runtimeManager.getBranch().at(-1).data.keptAsideTurnIds, [runtimeAsideId]);
@@ -492,7 +551,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     await session.prompt("CONTINUE_AFTER_RESTORATION");
     assert(JSON.stringify(requests.at(-1)).includes("RUNTIME_PREFLAGGED_TURN") && JSON.stringify(requests.at(-1)).includes("RUNTIME_LOW_VALUE"));
     assert(!JSON.stringify(requests.at(-1)).includes(FILTER_EXPLANATION));
-    runtimeUi.custom = interact([" ", " ", "enter", "enter"]); await session.prompt("/filter-turns");
+    runtimeUi.custom = interact(["z", " ", " ", "enter", "enter"]); await session.prompt("/filter-turns");
     await session.prompt("Advance the normal compaction boundary.\n" + "Additional useful task context. ".repeat(500));
     await session.compact();
     const afterNormal = runtimeManager.getBranch().findLast((e) => e.type === "compaction");
@@ -513,21 +572,17 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     runtimeUi.notify = (message, level) => {
       if (message.includes("by the size cap")) transcript.push([level, runtimeManager.getLeafId()]);
     };
-    runtimeUi.custom = async (factory) => {
+    runtimeUi.custom = noPicker;
+    await session.bindExtensions({ mode: "tui", uiContext: runtimeUi });
+    try {
+      await session.compact();
+      await new Promise((resolve) => setImmediate(resolve));
       const capped = runtimeManager.getLeafEntry();
       assert.equal(capped.type, "compaction");
       assert(capped.summary.includes('trimmed="true"'));
-      assert.deepEqual(transcript, [["banner", capped.id], ["info", capped.id]], "one chat notice after redraw and before the picker");
-      return interact(["esc"])(factory);
-    };
-    await session.bindExtensions({ mode: "tui", uiContext: runtimeUi });
-    try {
-      await session.prompt("/compact-filtered");
-      await new Promise((resolve) => setImmediate(resolve));
-      const cappedId = runtimeManager.getLeafId();
-      assert.deepEqual(transcript, [["banner", cappedId], ["info", cappedId]]);
+      assert.deepEqual(transcript, [["banner", capped.id], ["info", capped.id]], "one chat notice after redraw");
       assert.equal(requests.length, beforeCapped);
     } finally { captureBanner(); }
-    assert.equal(unexpectedPickerCalls, 0, "automatic compaction never opens controls");
+    assert.equal(unexpectedPickerCalls, 0, "manual and automatic compaction never open controls");
   } finally { session.dispose(); }
 };

@@ -12,7 +12,7 @@ This extension is aimed at addressing two main issues that other compaction tech
 
 `transparent-compact` is also a mechanical compression + retrieval system, but its design keeps manipulation of conversation text to a minimum and maximises the agent's awareness of its own compacted state, with the aim of avoiding confabulation and encouraging accurate retrieval of historical details. [This study](https://arxiv.org/abs/2610.20116) found that this approach performed particular well with lightweight models and with frontier models as well.
 
-The verbatim compaction system plays particularly nicely with manual pruning of the context. This allows you to decide which parts of the session remain important to the current work, without having to commit to a particular branching point with /tree or decide at the time of the prompt with something like claude's /btw.
+Compaction works particularly well with manual pruning of the context. This allows you to decide which parts of the session remain important to the current work, without having to commit to a particular branching point with /tree or decide at the time of the prompt with something like claude's /btw.
 
 The extension is particularly suited to capable local models with reasonably large context windows (over 128k tokens), such as Qwen 3.8 27B running on llama.cpp with an RTX 5090, but it is also effective with frontier models and larger context windows. 
 
@@ -36,7 +36,7 @@ pi install /absolute/path/to/transparent-compact
 
 ## Use
 
-Once loaded, the extension uses verbatim mechanical compaction when Pi compacts automatically. To compact manually, enter:
+Once loaded, the extension handles Pi's automatic compactions. To compact manually, enter:
 
 ```text
 /compact
@@ -48,14 +48,7 @@ I find that compaction with this method is so fast and disrupts the agent's beha
 
 ## Advanced/Optional: manually filter turns
 
-The primary operation of compaction is handled through the simple operations described above. But if you wish to manually filter your context for fine control, use these commands while the agent is idle:
-
-```text
-/filter-turns       # edit an existing checkpoint
-/compact-filtered   # compact first, then open the editor
-```
-
-Use `/compact-filtered` if there is no checkpoint yet. Cancelling its editor does not undo the compaction that just completed. If there is nothing new to compact, it opens the existing checkpoint.
+While the agent is idle, use `/filter-turns` to edit the current checkpoint. If there’s no checkpoint yet, run `/compact` first.
 
 Each selection covers a user message and all following activity up to the next user message:
 
@@ -76,7 +69,7 @@ Press **Enter** to review changes, then **Enter** again to save; **Esc** goes ba
 
 The editor estimates the token cost of each turn in its selected mode, the total context size, and how much your changes save or cost.
 
-You can restore filtered turns later. Choices persist in the current session branch through later verbatim compactions and reloads. Turns overlapping Pi's retained recent history are locked until they can be filtered as a whole.
+You can restore filtered turns later. Choices persist in the current session branch through later compactions and reloads. Turns overlapping Pi's retained recent history are locked until they can be filtered as a whole.
 
 PROSE+TOOLS and FULL can use substantial context. FULL includes only what was recorded; provider and model limitations can still affect thinking and images.
 
@@ -90,15 +83,14 @@ Treat filtering/pruning/read-retention as useful tools when the situation calls 
 ### Flag an aside
 
 ```text
-/filter-later <message>  # send a turn and flag it for pruning
-/fl <message>            # short alias
+/fl <message>  # send a turn and flag it for pruning
 ```
 
-Flagged turns are automatically pruned during manual or automatic verbatim compaction once they are fully outside the retained recent history. Until then, they remain in context and are locked in the filtering editor.
+Flagged turns are pruned at the next manual or automatic compaction that places them fully outside the retained recent history. Until then, they remain in context and are locked in the filtering editor.
 
 Use `/filter-turns` to keep or restore a flagged turn. Manually restored turns stay restored.
 
-`/fl` sends a normal conversation turn, not an isolated aside.
+`/fl` (filter later) sends a normal conversation turn, not an isolated aside.
 
 ## Advanced/Optional: Retain reads
 
@@ -145,7 +137,7 @@ The default checkpoint cap is an estimated **25% of the model's context window**
 
 Enter a budget such as `25%`, `20000t` for estimated tokens, or `80000c` for characters.
 
-Trimming progressively reduces tool stubs before truncating assistant prose and, finally, user prose. Some content, including retained reads, is not trimmed. The cap applies only to verbatim checkpoints, not the whole model context; disabling it can leave too much context for the model.
+Trimming progressively reduces tool stubs before truncating assistant prose and, finally, user prose. Some content, including retained reads, is not trimmed. The cap applies only to the compacted checkpoint, not the whole model context; disabling it can leave too much context for the model.
 
 ### Lookup and recovery
 
@@ -175,8 +167,8 @@ If you save globally or locally the settings save to Pi's `~/.pi/agent/settings.
 | `capMode` | `"warn"` | `"warn"`, `"on"` or `"off"` |
 | `maxSummaryPercent` | `25` | Cap as a percentage of the model's context window |
 | `maxSummaryChars` | Unset | Fixed character cap; takes precedence over the percentage |
-| `maxUserPromptChars` | `4000` | **User prompt limit**: characters kept per prompt in verbatim checkpoint prose. `0` disables this limit. |
-| `maxAssistantProseChars` | `8000` | **Assistant prose limit**: characters of prose kept per assistant message in verbatim checkpoints. `0` disables this limit. |
+| `maxUserPromptChars` | `4000` | **User prompt limit**: characters kept per prompt in the compacted checkpoint. `0` disables this limit. |
+| `maxAssistantProseChars` | `8000` | **Assistant prose limit**: characters of prose kept per assistant message in the compacted checkpoint. `0` disables this limit. |
 | `lookupModel` | Session model | `provider/modelId`; must support tool calls |
 | `lookupTurns` | `25` | Maximum substantive search turns per lookup |
 | `lookupMaxCalls` | `3` | Maximum consecutive lookup attempts; `0` means unlimited |
