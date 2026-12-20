@@ -7,47 +7,17 @@
   `/filter-turns` directly.
 - **Removed `/filter-later`.** Use `/fl <message>` to flag a turn for pruning.
   Existing flags and checkpoints are unchanged.
-
-### Turn filtering
-
-- `/filter-turns` now opens full-screen with turns grouped by compaction.
-  Edit a whole group or press `v` to mark a range. Bulk edits skip locked turns.
-- Press `/` to search prompts, assistant prose and file paths, even inside
-  collapsed groups. Use `n` and `N` to revisit matches.
-- Press `e` to open the reader and adjust pruning or fidelity with a live
-  token estimate. Groups and ranges open in Input view (`i`) for skimming prompts;
-  individual turns open in Detailed view. You can still read pruned turns.
-  Review changes before saving.
-- Press `c` to preview the draft checkpoint with size limits applied. The
-  preview opens at the focused turn or the first visible turn of a compaction.
-  Search with `/` or select lines with `v` to count characters and estimate tokens.
-- Prune a turn directly in the preview with `x` or restore it with Space.
-  Press `e` on a pruning marker to read the turn before deciding.
-- Undo with `u` or Ctrl-Z and redo with Ctrl-R or Ctrl-Y. Bulk edits take one
-  step. `•` marks edits; `,` and `.` jump to the previous or next edited turn.
-- Press `t` to find the largest editable turns by estimated token count before
-  the size cap. Press `?` for shortcuts, including Vim-style navigation.
-
-### Retained reads and restore points
-
-- `/retain-reads` now stays full-screen, even for short previews. Press `/` to
-  highlight paths in place or search preview and review text. Use `n` and `N`
-  to jump between matches.
-- Saving changes in either editor creates a restore point. Open `/tree`, press
-  Ctrl-L, select the matching **Before** label, and choose **No summary** to
-  resume from just before the edit. The edited branch stays available.
-  Send a message on the restored branch before quitting Pi; navigation alone
-  doesn't change which branch reopens on resume.
-
-### Fixes
-
-- If a save fails after Pi applies an edit, the editor restores the previous
-  context. If Pi blocks the rollback, the editor keeps the restore point and
-  warns that the edit may still be active.
-- Turn search respects messages replaced or omitted through Pi's context edits.
-  Retained reads stay expandable in Detailed view after unrelated edits.
-- The checkpoint preview's token estimate and trimming warning reflect the
-  current size cap, even before you edit a turn.
+- `/filter-turns` is now a full-screen editor. Search the conversation, skim
+  just your prompts, or find the largest turns by estimated token count.
+  Apply pruning or fidelity changes to selected ranges or entire compaction
+  groups, with undo and redo.
+- Preview the draft checkpoint with size limits applied. You can prune or
+  restore turns directly in the preview and measure the size of selected text.
+- `/retain-reads` now opens full-screen and supports searching file paths and
+  recorded read outputs.
+- Both editors create a labelled restore point in `/tree` before each save.
+  See [Filtering turns and retaining reads](docs/FILTERING.md) for a walkthrough
+  and restore instructions.
 
 ## 0.15.1
 
