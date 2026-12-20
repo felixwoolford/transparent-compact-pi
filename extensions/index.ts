@@ -33,7 +33,8 @@ import type { Message as AiMessage, Model, Tool as AiTool } from "@earendil-work
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { capSpans, isProseLine, limitProseLines, renderToolLine, renderToolStub, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
+import { capSpans, isProseLine, labelOpaqueToolRows, limitProseLines, renderToolLine, renderToolStub,
+  validatedToolLines, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
 import { CAP_ENTRY, parseCapBudget, capBudgetText, legacySummarySelected, sessionPreferences } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
@@ -629,7 +630,7 @@ function collectBaseAndSpans(branchEntries: SessionEntry[]): {
         from: typeof sd.from === "string" && sd.from !== "" ? sd.from : undefined,
         to: typeof sd.to === "string" && sd.to !== "" ? sd.to : undefined,
         lines: sd.lines,
-        tools: sd.tools,
+        tools: validatedToolLines(sd),
         turnIds: sd.turnIds,
         readPositions: sd.readPositions,
         expansionAnchors: sd.expansionAnchors,
@@ -980,7 +981,8 @@ async function buildMechanicalSummary(opts: {
       ? `Conversation from ${keptTime} onward continues verbatim below — it was not compacted.`
       : `Conversation continues verbatim below — it was not compacted.`;
   overhead += closingLine.length + 2;
-  const displayLines = allSpans.map((span) => limitProseLines(span, opts.maxUserPromptChars, opts.maxAssistantProseChars));
+  const displayLines = allSpans.map((span) => labelOpaqueToolRows(span,
+    limitProseLines(span, opts.maxUserPromptChars, opts.maxAssistantProseChars)));
   const lineChars = displayLines.reduce((total, span) => total + span.reduce((n, line) => n + line.length + 1, 0), 0);
   const anchors = opts.expansionTargets && allSpans.map((span) => {
     const rows = new Map<number, ExpansionAnchor[]>();

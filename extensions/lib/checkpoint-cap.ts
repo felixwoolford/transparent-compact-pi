@@ -2,6 +2,7 @@
  * model calls, or session mutation. Canonical span lines/records are never edited.
  */
 export const TOOL_PREFIX = "[Tools]: ";
+const BASH_EXECUTION_PREFIX = "[BashExecution]: ";
 const USER_PREFIX = "[User]: ";
 const ASSISTANT_PREFIX = "[Assistant]: ";
 const USER_PROMPT_MARKER = "… (very large user prompt truncated)";
@@ -58,7 +59,7 @@ function toolRecords(span: SpanContent): Map<number, ToolLine> {
       if (seen.has(record.index)) { records.delete(record.index); continue; }
       seen.add(record.index);
       if (typeof record.mergeable !== "boolean" || !Array.isArray(record.calls) || !record.calls.length ||
-          (record.prefix !== undefined && record.prefix !== TOOL_PREFIX && record.prefix !== "[BashExecution]: ")) continue;
+          (record.prefix !== undefined && record.prefix !== TOOL_PREFIX && record.prefix !== BASH_EXECUTION_PREFIX)) continue;
       const valid = record.calls.every((call) => {
         if (!call || typeof call.prefix !== "string" || typeof call.suffix !== "string") return false;
         if (call.locations !== undefined && (!Array.isArray(call.locations) || !call.locations.every((id) => typeof id === "string" && /^@\d+$/.test(id)))) return false;
@@ -73,6 +74,18 @@ function toolRecords(span: SpanContent): Map<number, ToolLine> {
     }
   } catch { return new Map(); }
   return records;
+}
+
+export function validatedToolLines(span: SpanContent): ToolLines | undefined {
+  if (span.tools === undefined) return undefined;
+  return { version: 2, lines: [...toolRecords(span).values()] };
+}
+
+export function labelOpaqueToolRows(span: SpanContent, lines: string[]): string[] {
+  if (!span.tools) return lines;
+  const indexed = new Set(span.tools.lines.map(({ index }) => index));
+  return lines.map((line, index) => !indexed.has(index) && (line.startsWith(TOOL_PREFIX) || line.startsWith(BASH_EXECUTION_PREFIX))
+    ? `${line} [tool metadata unavailable; location IDs unresolved]` : line);
 }
 
 /** Limit each message's prose before measuring the total checkpoint budget.

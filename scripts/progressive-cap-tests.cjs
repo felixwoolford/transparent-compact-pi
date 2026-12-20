@@ -124,6 +124,33 @@ module.exports = async function (h) {
   assert.doesNotMatch(checkpoint.summary, /\bref=/);
   assert.doesNotMatch(JSON.stringify(checkpoint.details.span), /PRIVATE_PAYLOAD_NOT_IN_CAP_RECORDS|PRIVATE_OLD_TEXT|PRIVATE_NEW_TEXT/);
 
+  console.log("== Unusable stored tool records degrade to labeled text without changing history ==");
+  for (const [fault, allOpaque, corrupt] of [
+    ["missing lines", true, (tools) => { delete tools.lines; }],
+    ["missing calls", false, (tools) => { delete tools.lines[0].calls; }],
+    ["unsupported version", true, (tools) => { tools.version = 99; }],
+    ["mismatched canonical line", false, (tools) => { tools.lines[0].calls[0].prefix = "read @99"; }],
+  ]) {
+    const session = SessionManager.inMemory(root), context = makeContext(session, root);
+    session.appendCustomEntry("transparent-compact:cap-compaction", { mode: "off", budget: { unit: "chars", value: 80000 } });
+    const read = (file) => session.appendMessage(assistant([toolCall("read", { path: file }, file)], "toolUse"));
+    const old = [session.appendMessage(user("Read two files")), read("untrusted.ts"), read("valid.ts")];
+    const tail = session.appendMessage(user("Tail"));
+    const first = await compact(ext, context, old, tail);
+    const saved = session.getEntry(first.id);
+    corrupt(saved.details.span.tools);
+    const before = JSON.stringify(saved);
+    const next = read("new.ts"), kept = session.appendMessage(user("Next tail"));
+    const rebuilt = await compact(ext, context, [tail, next], kept);
+    assert.match(rebuilt.summary, /^\[Tools\]: read @1 .*location IDs unresolved/m, fault);
+    assert(!rebuilt.summary.includes('@1 "untrusted.ts"') && !rebuilt.summary.includes("read @99"), fault);
+    assert.equal(rebuilt.summary.includes('@2 "valid.ts"'), !allOpaque, fault);
+    assert(rebuilt.summary.includes('@3 "new.ts"'), fault);
+    const targetIds = rebuilt.details.expansionTargets.filter(({ source }) => source.kind === "tool").map(({ source }) => source.callId);
+    assert.deepEqual(targetIds, allOpaque ? ["new.ts"] : ["valid.ts", "new.ts"], fault);
+    assert.equal(JSON.stringify(saved), before, fault);
+  }
+
   console.log("== Progressive cap integration: retroactive rendering, immutable history, resume/fork, and cap-off restoration ==");
   const manager = SessionManager.inMemory(root);
   manager.appendCustomEntry("transparent-compact:cap-compaction", { mode: "off", budget: { unit: "chars", value: 80000 } });
