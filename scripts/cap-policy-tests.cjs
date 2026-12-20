@@ -183,19 +183,13 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
   rpc.ctx.mode = "rpc";
   assert((await attempt(rpc)).compaction, "supported RPC dialogs work without a custom TUI");
   const unknown = make();
+  unknown.manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
   unknown.ctx.model = undefined;
   await set(unknown, "warn 25%");
   assert(latest(unknown).includes("context window unavailable"));
-  assert.deepEqual(await attempt(unknown), { cancel: true }, "an unresolved percentage never silently falls back to summary or another cap");
+  assert.deepEqual(await attempt(unknown), { cancel: true }, "a retired summary setting cannot bypass an unresolved cap");
   await set(unknown, "off");
   assert((await attempt(unknown)).compaction.summary.includes(huge), "off works even when percentage cannot be resolved");
-
-  const summary = make();
-  await set(summary, "warn 25%");
-  summary.ctx.model = undefined;
-  interactive(summary, () => assert.fail("summary method does not consult verbatim cap policy"));
-  await updateSettings(summary.ext, summary.ctx, { compactionMethod: "summary" });
-  assert.equal(await attempt(summary), undefined);
 
   const protectedBase = make("Small new span");
   protectedBase.manager.appendCompaction("OPAQUE_BASE_".repeat(9000), protectedBase.kept, 1000);

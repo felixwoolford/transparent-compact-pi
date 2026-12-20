@@ -49,7 +49,7 @@ module.exports = async function settingsMenuTests(h) {
   const pickerContext = { model: { provider: "session", id: "current" },
     scopedModels: [{ model: { provider: "provider", id: "model", name: "Lookup test model" } }],
     modelRegistry: { getAvailable: () => assert.fail("scoped lookup selection must not enumerate unscoped models") } };
-  const actions = [" ", "down", " ", "down", " ", { value: "12.5%" }, "enter", "down", " ",
+  const actions = [" ", "down", " ", { value: "12.5%" }, "enter", "down", " ",
     { value: "-1" }, "enter", (screen) => assert(screen.includes("Invalid value")), { value: "0" }, "enter", "down", " ",
     { value: "16000" }, "enter", "down", " ", { value: "provider/model" }, "enter", "down", " ", { value: "0" }, "enter",
     (screen) => assert(screen.includes("Invalid value")), { value: "5" }, "enter", "down", " ", { value: "0" }, "enter",
@@ -66,7 +66,7 @@ module.exports = async function settingsMenuTests(h) {
     active = dark; component.invalidate();
   }) } }, state, false);
   assert.equal(chosen.scope, "project");
-  assert.deepEqual(chosen.changes, { compactionMethod: "summary", capMode: "on", capBudget: { unit: "percent", value: 12.5 },
+  assert.deepEqual(chosen.changes, { capMode: "on", capBudget: { unit: "percent", value: 12.5 },
     maxUserPromptChars: 0, maxAssistantProseChars: 16000, lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
   for (const [key, defaultValue] of [["maxUserPromptChars", 4000], ["maxAssistantProseChars", 8000]]) {
     assert.equal(config.preferenceState({ transparentCompact: { [key]: 6000 } }, [], {}).values[key], 6000);
@@ -75,10 +75,10 @@ module.exports = async function settingsMenuTests(h) {
   }
   assert.equal(JSON.stringify(state), original, "draft never mutates the initial state");
   assert.equal(await pickSettings({ ui: { custom: interact([" ", "enter", "esc", "esc"]) } }, state, false), undefined);
-  assert.equal(await pickSettings({ ui: { custom: interact(["down", "down", " ", { value: "bad" }, "esc", "esc"]) } }, state, false), undefined);
+  assert.equal(await pickSettings({ ui: { custom: interact(["down", " ", { value: "bad" }, "esc", "esc"]) } }, state, false), undefined);
   const reset = await pickSettings({ ui: { custom: interact(["d", "enter", "enter"]) } }, state, false);
-  assert.deepEqual(reset, { changes: { compactionMethod: "verbatim" }, scope: "session" });
-  const configured = config.preferenceState({ transparentCompact: { compactionMethod: "summary", capMode: "off", maxSummaryChars: 6000,
+  assert.deepEqual(reset, { changes: { capMode: "warn" }, scope: "session" });
+  const configured = config.preferenceState({ transparentCompact: { capMode: "off", maxSummaryChars: 6000,
     lookupModel: "file/model", lookupTurns: 7, lookupMaxCalls: 8, mainAgentLookup: true } },
     [{ type: "custom", customType: config.SETTINGS_ENTRY, data: { lookupMaxCalls: 9 } }],
     { MECH_COMPACT_MAX_SUMMARY_CHARS: "9000", MECH_COMPACT_LOOKUP_TURNS: "12", MECH_COMPACT_LOOKUP_MAX_CALLS: "11",
@@ -91,7 +91,7 @@ module.exports = async function settingsMenuTests(h) {
     assert.deepEqual(choice, { changes: { [key]: config.DEFAULT_PREFERENCES[key] }, scope: "session" }, `${key} resets to the built-in value, never a configured value`);
     defaultResets[key] = choice.changes;
   }
-  await pickSettings({ ui: { custom: interact(["down", "down", " ", { value: "25%" }, "enter",
+  await pickSettings({ ui: { custom: interact(["down", " ", { value: "25%" }, "enter",
     (screen) => assert(screen.includes("Cap budget: 25%  [default]")), "enter", "enter"]) } }, configured, false);
   const locked = structuredClone(state); locked.values.mainAgentLookup = true;
   const later = await pickSettings({ ui: { custom: interact(["end", " ", "enter", "enter", (screen) => assert(screen.includes("locked")), "down", "enter"]) } }, locked, true);
@@ -128,7 +128,7 @@ module.exports = async function settingsMenuTests(h) {
   assert.equal(await pickSettings({ ...modelCtx, ui: { custom: interact([...modelPosition, " ", { value: "not-an-existing-model" }, "enter",
     (screen) => assert(screen.includes("No matching models")), "esc", "esc"]) } }, state, false), undefined, "unmatched text cannot become a configured model");
   const cancelledPicker = await pickSettings({ ...modelCtx, ui: { custom: interact([" ", ...modelPosition, " ", { value: "Beta Friendly" }, "esc", "enter", "enter"]) } }, state, false);
-  assert.deepEqual(cancelledPicker.changes, { compactionMethod: "summary" }, "cancelling the picker preserves other draft edits");
+  assert.deepEqual(cancelledPicker.changes, { capMode: "on" }, "cancelling the picker preserves other draft edits");
   let availableCalls = 0;
   const unscopedCtx = { ...modelCtx, scopedModels: [], modelRegistry: { getAvailable: () => { availableCalls++; return [beta]; } } };
   assert.deepEqual(lookupModelItems(unscopedCtx).map((item) => item.value), ["", "beta/two"]);
@@ -215,17 +215,23 @@ module.exports = async function settingsMenuTests(h) {
   let reloads = 0;
   const ctx = { ...makeContext(manager, cwd), isIdle: () => true, hasPendingMessages: () => false,
     reload: async () => { reloads++; }, ui: { notify: (message, level) => notices.push({ message, level }) } };
-  manager.appendCustomEntry(config.METHOD_ENTRY, { method: "summary" });
+  manager.appendCustomEntry(config.SETTINGS_ENTRY, { compactionMethod: "summary", lookupTurns: 6 });
   manager.appendCustomEntry(config.CAP_ENTRY, { mode: "off", budget: { unit: "tokens", value: 20000 } });
   // DEPRECATED autoFilter compatibility fixture. TODO(1.x.x): remove this
   // legacy entry and the autoFilter assertions below.
   manager.appendCustomEntry("transparent-compact:auto-filter", { enabled: false });
-  assert.equal(preferences(ctx).compactionMethod, "summary"); assert.equal(preferences(ctx).capMode, "off");
+  assert(!config.PREFERENCE_KEYS.includes("compactionMethod"));
+  assert(!("compactionMethod" in preferences(ctx)), "a retired method does not become an active setting");
+  assert.equal(preferences(ctx).capMode, "off");
+  assert.equal(preferences(ctx).lookupTurns, 6, "keep other fields in a saved patch with a retired method");
   assert(!config.PREFERENCE_KEYS.includes("autoFilter"), "aside pruning is no longer an optional preference");
   assert(!("autoFilter" in preferences(ctx)));
-  await updateSettings(ext, ctx, { compactionMethod: "verbatim", capMode: "on", lookupTurns: 4 });
+  const beforeRejectedMethod = manager.getLeafId();
+  await updateSettings(ext, ctx, { compactionMethod: "summary" });
+  assert.equal(manager.getLeafId(), beforeRejectedMethod, "no new method selection can be saved");
+  await updateSettings(ext, ctx, { capMode: "on", lookupTurns: 4 });
   const changed = manager.getLeafId();
-  assert.equal(preferences(ctx).compactionMethod, "verbatim"); assert.equal(preferences(ctx).capBudget.unit, "tokens");
+  assert.equal(preferences(ctx).capBudget.unit, "tokens");
   assert.equal(preferences(ctx).lookupTurns, 4);
   assert.equal(JSON.stringify(manager.buildSessionContext()).includes("lookupTurns"), false, "settings stay outside model context");
   await updateSettings(ext, ctx, { lookupTurns: 4 }); assert.equal(manager.getLeafId(), changed, "same override is not duplicated");
@@ -276,7 +282,7 @@ module.exports = async function settingsMenuTests(h) {
 
   console.log("== Settings files: merge only edited keys, inheritance across cap units, tokens and failure safety ==");
   const globalFile = path.join(agentDir, "settings.json"), projectFile = path.join(cwd, CONFIG_DIR_NAME, "settings.json");
-  fs.writeFileSync(globalFile, JSON.stringify({ unrelated: true, transparentCompact: { maxSummaryChars: 80000, lookupTurns: 9, custom: "keep" } }));
+  fs.writeFileSync(globalFile, JSON.stringify({ unrelated: true, transparentCompact: { maxSummaryChars: 80000, lookupTurns: 9, custom: "keep", compactionMethod: "summary" } }));
   await savePreferences(cwd, "project", { capBudget: { unit: "percent", value: 30 }, lookupMaxCalls: 2 }, agentDir);
   let effective = SettingsManager.create(cwd, agentDir, { projectTrusted: true }).getSettings();
   assert.deepEqual(config.resolveConfig(effective, {}).defaultCapBudget, { unit: "percent", value: 30 }, "project percentage masks global chars");
@@ -293,8 +299,8 @@ module.exports = async function settingsMenuTests(h) {
   assert.equal(JSON.parse(fs.readFileSync(globalFile)).transparentCompact.custom, "keep");
   assert(!("lookupModel" in JSON.parse(fs.readFileSync(globalFile)).transparentCompact), "the default session-model choice is omitted globally");
   await savePreferences(cwd, "global", { ...config.DEFAULT_PREFERENCES }, agentDir);
-  assert.deepEqual(JSON.parse(fs.readFileSync(globalFile)), { unrelated: true, transparentCompact: { custom: "keep" } },
-    "all built-in defaults, including both cap keys, are removed without touching unrelated settings");
+  assert.deepEqual(JSON.parse(fs.readFileSync(globalFile)), { unrelated: true, transparentCompact: { custom: "keep", compactionMethod: "summary" } },
+    "saving built-in defaults removes supported overrides but does not rewrite unrelated or retired settings");
   const emptyAgentDir = path.join(root, "empty-default-agent");
   fs.mkdirSync(emptyAgentDir);
   fs.writeFileSync(path.join(emptyAgentDir, "settings.json"), JSON.stringify({ unrelated: true, transparentCompact: { lookupMaxCalls: 5 } }));

@@ -144,15 +144,6 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   manager.appendCustomEntry("transparent-compact:cap-compaction", { mode: "off", budget: { unit: "chars", value: 80000 } });
   const pinHead = manager.getLeafId();
 
-  manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
-  const summaryPrep = { previousSummary: "stale", messagesToSummarize: [manager.getEntry(capTail).message], turnPrefixMessages: [],
-    firstKeptEntryId: capTail, fileOps: { read: new Set(), edited: new Set(), written: new Set() } };
-  assert.equal(await ext.handlers.session_before_compact({ preparation: summaryPrep, branchEntries: manager.getBranch(), reason: "manual" }, ctx), undefined);
-  assert(summaryPrep.previousSummary.includes("OUTPUT_END") && summaryPrep.previousSummary.includes("FULL_THINKING_PRESENT"));
-  assert(summaryPrep.previousSummary.includes("[Thinking omitted]") && !summaryPrep.previousSummary.includes("TOOLS_THINKING_SECRET"));
-  assert(!summaryPrep.previousSummary.includes("; slot "), "summary compaction consumes expanded text, not placeholders");
-  manager.branch(pinHead);
-
   // Actual request guard must abort explicitly; throwing a hook error alone is not a gate.
   assert.throws(() => project(manager, ext, { ...ctx, model: { ...model, contextWindow: 1000 } }), /Nothing was silently shortened/);
   assert.equal(aborts, 1);

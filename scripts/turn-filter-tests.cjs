@@ -80,7 +80,9 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   }
   requested = undefined; await command.handler("unexpected", ctx); assert.equal(requested, undefined);
   manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
-  await command.handler("", ctx); assert.equal(requested, undefined);
+  const legacyPending = command.handler("", ctx);
+  assert(requested, "a retired summary selection cannot block ordinary compaction");
+  requested.onError(new Error("Compaction cancelled")); await legacyPending;
   manager.branch(older.id);
 
   // A no-op opens the old checkpoint, but its split turn remains locked.
@@ -228,31 +230,9 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.equal(project(resumedText, reopenedText).find(isCheckpoint).content, summary());
   await edit(["enter", "enter"]);
   assert.equal(manager.getLeafId(), textCheckpoint.id, "reopening the picker does not reset a saved text mode");
-  manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
-  const textSummaryPrep = { previousSummary: "stale", firstKeptEntryId: nextTextTail,
-    messagesToSummarize: [manager.getEntry(tail).message], turnPrefixMessages: [],
-    fileOps: { read: new Set(["ASIDE.md"]), edited: new Set(["aside-only.ts"]), written: new Set() } };
-  await ext.handlers.session_before_compact({ preparation: textSummaryPrep, branchEntries: manager.getBranch(), reason: "manual" }, ctx);
-  assert.equal(textSummaryPrep.previousSummary, textCheckpoint.summary);
-  assert.deepEqual([...textSummaryPrep.fileOps.read], ["kept.ts"]);
-  assert.equal(textSummaryPrep.fileOps.edited.size, 0);
-  manager.branch(textCheckpoint.id);
   await edit(["f", "f", "enter", "enter"]);
   assert(!manager.getBranch().at(-1).data.textModes, "clearing the last text mode does not fall back to the compaction's mode");
   assert(summary().includes("LOW_VALUE_AFTER_SPLIT") && summary().includes("LOW_VALUE_STARTUP_OUTPUT") && summary().includes("aside-only.ts"));
-  manager.branch(restoredLater.id);
-
-  // A summary compaction must consume the active revision as well.
-  await edit([" ", " ", "enter", "enter"]);
-  const activeRevision = manager.getBranch().at(-1);
-  manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
-  const summaryPreparation = { previousSummary: "stale", firstKeptEntryId: restoredNext,
-    messagesToSummarize: [assistant([toolCall("read", { path: "NEW_SUMMARY_READ.ts" }, "summary-read")])],
-    turnPrefixMessages: [], fileOps: { read: new Set(["ASIDE.md", "kept.ts"]), edited: new Set(["aside-only.ts"]), written: new Set() } };
-  assert.equal(await ext.handlers.session_before_compact({ preparation: summaryPreparation, branchEntries: manager.getBranch(), reason: "manual" }, ctx), undefined);
-  assert.equal(summaryPreparation.previousSummary, activeRevision.data.summary);
-  assert.deepEqual([...summaryPreparation.fileOps.read].sort(), ["NEW_SUMMARY_READ.ts", "kept.ts"]);
-  assert.equal(summaryPreparation.fileOps.edited.size, 0);
 
   console.log("== FULL PROSE: selective eligibility, protected text, context budget and inherited revisions ==");
   const proseManager = SessionManager.inMemory(cwd), proseExt = load(factory, { current: proseManager });

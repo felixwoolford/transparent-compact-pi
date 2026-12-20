@@ -144,9 +144,9 @@ function saveSession(manager, file) {
   fs.writeFileSync(file, [manager.getHeader(), ...manager.getEntries()].map((e) => JSON.stringify(e)).join("\n") + "\n");
 }
 
-async function methodTests(factory, SessionManager, root, { updateSettings, preferences }) {
-  console.log("== Compaction method: persistence, all triggers, autocomplete, and mixed guarantees ==");
-  const cwd = path.join(root, "method-project");
+async function retiredSummaryTests(factory, SessionManager, root) {
+  console.log("== Retired summary mode: legacy settings, opaque bases, all triggers and autocomplete ==");
+  const cwd = path.join(root, "summary-compatibility-project");
   fs.mkdirSync(cwd);
   const f = fixture(SessionManager, cwd);
   const sessionRef = { current: f.manager };
@@ -159,22 +159,9 @@ async function methodTests(factory, SessionManager, root, { updateSettings, pref
   } };
   await ext.handlers.session_start({ reason: "startup" }, ctx);
   assert.equal(notices.length, 0, "fresh verbatim session needs no warning");
-  const command = { handler: async (method, context) => {
-    if (method && method !== preferences(context).compactionMethod) await updateSettings(ext, context, { compactionMethod: method });
-    else context.ui.notify(`Compaction method: ${preferences(context).compactionMethod}`, "info");
-  } };
-  const before = f.manager.getLeafId();
-  await command.handler("", ctx);
-  assert(notices.at(-1).message.includes("method: verbatim"));
-  for (const arg of ["invalid", "default", "d", "v"]) {
-    await command.handler(arg, ctx);
-    assert.equal(notices.at(-1).level, "error", `${arg} is not an accepted method`);
-  }
-  assert.equal(f.manager.getLeafId(), before, "query and invalid input do not persist anything");
-
   const original = { prefix: "/comp", items: [
     { value: "compact", label: "compact", description: "Original description" },
-    { value: "compaction-method", label: "compaction-method", description: "Other command" },
+    { value: "compact-settings", label: "compact-settings", description: "Other command" },
   ] };
   let suggestions = original;
   let forwarded;
@@ -211,101 +198,81 @@ async function methodTests(factory, SessionManager, root, { updateSettings, pref
     "@earendil-works/pi-tui/dist/autocomplete.js", { paths: [piRoot] }));
   const realProvider = wrap(new CombinedAutocompleteProvider([
     { name: "compact", description: "Manually compact the session context" },
-    { name: "compaction-method", description: "Select method" },
+    { name: "compact-settings", description: "Configure compaction" },
   ], cwd));
   const realDescription = async () => (await realProvider.getSuggestions(["/comp"], 0, 5, options))
     .items.find((item) => item.value === "compact").description;
   assert.equal(await realDescription(), "Manually compact with transparent-compact");
 
-  const originalContext = JSON.stringify(f.manager.buildSessionContext());
-  await command.handler("summary", ctx);
-  assert(notices.some((n) => n.level === "warning"), "switching to Pi's summary compaction warns the user");
-  notices.length = 0;
-  await command.handler("verbatim", ctx);
-  assert.equal(preferences(ctx).compactionMethod, "verbatim");
-  assert(notices.every((n) => n.level === "info"), "switching back before compaction has no mixed-context warning");
-  assert.equal(JSON.stringify(f.manager.buildSessionContext()), originalContext, "changing the method alone never changes active model context");
-  await command.handler("summary", ctx);
-  assert(notices.some((n) => n.level === "warning"), "an actual switch warns");
-  const summaryLeaf = f.manager.getLeafId();
-  assert.equal(f.manager.getEntry(summaryLeaf).data.compactionMethod, "summary");
-  notices.length = 0;
-  await command.handler("", ctx);
-  await command.handler("summary", ctx);
-  assert(notices.every((n) => n.level === "info"), "checks and reselecting summary do not warn");
-  assert.equal(f.manager.getLeafId(), summaryLeaf, "checking and reselecting a method do not duplicate state");
-  notices.length = 0;
-  assert.equal((await suggest()).items[0].description, "Manually compact with summary compaction");
-  assert.equal(await realDescription(), "Manually compact with summary compaction");
-  for (const enabled of [false, true]) {
-    for (const reason of ["manual", "threshold", "overflow"]) {
-      const preparation = { messagesToSummarize: [f.manager.getEntry(f.u).message], turnPrefixMessages: [],
-        settings: { enabled }, firstKeptEntryId: f.kept, customInstructions: "preserve topic" };
-      const previous = JSON.stringify(preparation);
-      const result = await ext.handlers.session_before_compact({ preparation, branchEntries: f.manager.getBranch(),
-        reason, customInstructions: "preserve topic", signal: new AbortController().signal }, ctx);
-      assert.equal(result, undefined, `summary defers to Pi for ${reason}, auto=${enabled}`);
-      assert.equal(JSON.stringify(preparation), previous, "Pi preparation is not modified");
-      assert.equal(f.manager.getLeafId(), summaryLeaf, "summary pass-through has no state writes");
-    }
-  }
-  assert.equal(notices.length, 0, "running summary compaction does not repeat the setting-switch warning");
-  const saved = path.join(root, "method-session.jsonl");
+  const beforeLegacy = f.manager.getLeafId();
+  f.manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
+  const summaryId = f.manager.appendCompaction("MODEL_SUMMARY_BASE", f.kept, 1000);
+  f.manager.branch(beforeLegacy);
+  await ext.handlers.session_tree({}, ctx);
+  assert.equal(notices.length, 0, "an abandoned legacy choice does not warn");
+  f.manager.branch(summaryId);
+  const branch = JSON.stringify(f.manager.getBranch());
+  await ext.handlers.session_tree({}, ctx);
+  await ext.handlers.session_tree({}, ctx);
+  assert.equal(notices.length, 1, "warn once on encountering a retired setting in the loaded session");
+  assert.equal(notices[0].level, "warning");
+  assert.equal(JSON.stringify(f.manager.getBranch()), branch, "notifying does not migrate the history");
+  assert.equal(await realDescription(), "Manually compact with transparent-compact");
+
+  const saved = path.join(root, "summary-session.jsonl");
   saveSession(f.manager, saved);
-  const forked = SessionManager.forkFrom(saved, cwd, path.join(root, "forked-sessions"));
-  sessionRef.current = forked;
-  const forkExt = load(factory, sessionRef);
-  assert.equal(preferences({ ...ctx, sessionManager: forked }).compactionMethod, "summary", "fork inherits the copied branch's method");
+  const originalBytes = fs.readFileSync(saved);
   const reopened = SessionManager.open(saved);
-  sessionRef.current = reopened;
+  const resumed = load(factory, { current: reopened });
   const resumedCtx = { ...ctx, sessionManager: reopened };
-  const resumed = load(factory, sessionRef);
-  await resumed.handlers.session_start({ reason: "resume" }, resumedCtx);
-  assert.equal(preferences(resumedCtx).compactionMethod, "summary", "selection survives session-file reopening and reload");
-  assert.equal((await wrap(current).getSuggestions(["/comp"], 0, 5, options)).items[0].description,
-    "Manually compact with summary compaction");
-  await resumed.handlers.session_start({ reason: "reload" }, { ...resumedCtx, ui: { notify: ctx.ui.notify } });
-  await resumed.handlers.session_start({ reason: "startup" }, { ...resumedCtx, mode: "rpc", ui: {
+  notices.length = 0;
+  await resumed.handlers.session_start({ reason: "resume" }, { ...resumedCtx, mode: "rpc", ui: {
     notify: ctx.ui.notify, addAutocompleteProvider: () => assert.fail("RPC must not install UI autocomplete"),
   } });
-
-  assert(notices.every((n) => n.level === "info"), "resume, fork, reload, and checks do not repeat the summary warning");
-  sessionRef.current = f.manager;
-  f.manager.branch(before);
-  assert.equal((await suggest()).items[0].description, "Manually compact with transparent-compact",
-    "tree navigation reads the active branch, not abandoned state");
-  const live = f.manager.appendMessage(user("New live branch"));
-  await compact(ext, ctx, [f.u], live);
-  f.manager.branch(summaryLeaf);
-  assert.equal((await suggest()).items[0].description, "Manually compact with summary compaction");
-
-  // Simulate Pi's successful summary compaction, then switch back. The opaque
-  // base stays a summary; new spans and the retained tail remain verbatim.
-  f.manager.appendCompaction("MODEL_SUMMARY_BASE", f.kept, 1000);
-  notices.length = 0;
-  await command.handler("verbatim", ctx);
   assert(notices.some((n) => n.level === "warning" && n.message.includes("Mixed context")));
-  notices.length = 0;
-  await command.handler("", ctx);
-  assert(notices.every((n) => n.level === "info"), "mixed-context status checks also do not warn");
-  const tail = f.manager.appendMessage(user("Tail after summary", epoch + 2000));
-  const mixed = await compact(ext, ctx, [f.kept], tail);
-  assert(mixed.summary.includes("**Mixed context: earlier material is model-summarized, not verbatim.**"));
-  assert(mixed.summary.includes("guarantee applies only to the labelled verbatim spans and uncompacted tail"));
-  assert.equal(mixed.summary.split("MODEL_SUMMARY_BASE").length - 1, 1);
-  assert(mixed.summary.indexOf("Mixed context") < mixed.summary.indexOf("### Compacted conversation"));
-  const nextTail = f.manager.appendMessage(user("Next mixed tail", epoch + 3000));
-  const mixedAgain = await compact(ext, ctx, [tail], nextTail, "overflow");
-  assert(mixedAgain.summary.includes("Mixed context"), "warning survives subsequent verbatim compactions");
-  await search(ext, ctx, [toolCall("show_entry", { id: f.t })], ([result]) => assert(result.includes(output)));
+  assert(reopened.buildSessionContext().messages.some((m) => m.role === "compactionSummary" && m.summary === "MODEL_SUMMARY_BASE"));
+  assert.deepEqual(fs.readFileSync(saved), originalBytes, "loading the legacy checkpoint does not rewrite it");
 
-  const other = SessionManager.inMemory(cwd);
-  sessionRef.current = other;
-  notices.length = 0;
-  await command.handler("", { ...ctx, sessionManager: other });
-  assert(notices.at(-1).message.includes("method: verbatim"), "new sessions do not inherit other sessions' methods");
-  assert(!other.getEntries().length);
-  assert.deepEqual(fs.readdirSync(cwd), [], "method selection and lookup require no extra files or footer");
+  let cut = f.kept;
+  for (const reason of ["manual", "threshold", "overflow"]) {
+    const tail = reopened.appendMessage(user(`Tail after ${reason}`));
+    const mixed = await compact(resumed, resumedCtx, [cut], tail, reason);
+    assert(mixed.summary.includes('<compacted-base kind="model-summary"'));
+    assert.equal(mixed.summary.split("MODEL_SUMMARY_BASE").length - 1, 1);
+    assert(mixed.summary.indexOf("Mixed context") < mixed.summary.indexOf("### Compacted conversation"));
+    cut = tail;
+  }
+  assert.equal(reopened.getEntry(summaryId).summary, "MODEL_SUMMARY_BASE");
+  await search(resumed, resumedCtx, [toolCall("show_entry", { id: f.t })], ([result]) => assert(result.includes(output)));
+}
+
+async function compactionFailureTests(factory, SessionManager, root) {
+  console.log("== Verbatim compaction cancels on missing preparation and build failures ==");
+  const f = fixture(SessionManager, root);
+  const ext = load(factory, { current: f.manager });
+  const ctx = makeContext(f.manager, root);
+  const attempt = (preparation, context, reason = "manual", signal) => ext.handlers.session_before_compact({
+    preparation, branchEntries: f.manager.getBranch(), reason, signal,
+  }, context);
+  assert.deepEqual(await attempt(undefined, ctx), { cancel: true });
+  assert.deepEqual(await attempt({ messagesToSummarize: [], turnPrefixMessages: [] }, ctx), { cancel: true });
+  assert.deepEqual(await attempt({}, ctx, "manual", AbortSignal.abort()), { cancel: true });
+
+  const preparation = { messagesToSummarize: [f.manager.getEntry(f.u).message], turnPrefixMessages: [], firstKeptEntryId: f.kept };
+  const errors = [];
+  const failing = { ...ctx, getSystemPromptOptions: () => { throw new Error("read discovery unavailable"); },
+    ui: { notify: (_message, level) => errors.push(level) } };
+  for (const pinned of [false, true]) {
+    if (pinned) f.manager.appendCustomEntry("transparent-compact:read-retention", { defaults: {},
+      overrides: { [path.join(root, "src/foo.ts")]: "first" } });
+    const branch = JSON.stringify(f.manager.getBranch());
+    for (const reason of ["manual", "threshold", "overflow"])
+      assert.deepEqual(await attempt(preparation, failing, reason), { cancel: true }, `${reason} cannot fall back (pinned=${pinned})`);
+    assert.equal(JSON.stringify(f.manager.getBranch()), branch);
+  }
+  assert.deepEqual(errors, Array(6).fill("error"));
+  const brokenNotification = { ...failing, ui: { notify: () => { throw new Error("notification unavailable"); } } };
+  assert.deepEqual(await attempt(preparation, brokenNotification), { cancel: true }, "even a notification error cannot enable fallback");
 }
 
 async function capTests(ext, SessionManager, root, budget) {
@@ -480,7 +447,8 @@ async function main() {
     await require("./scripts/turn-filter-tests.cjs")({ ...helpers, factory, load, jiti, piRoot });
     await require("./scripts/turn-fidelity-tests.cjs")({ ...helpers, factory, load, jiti, piRoot });
     await require("./scripts/context-readout-tests.cjs")({ ...helpers, factory, load, jiti, piRoot });
-    await methodTests(factory, SessionManager, root, settingsHelpers);
+    await retiredSummaryTests(factory, SessionManager, root);
+    await compactionFailureTests(factory, SessionManager, root);
     await require("./scripts/checkpoint-evidence-tests.cjs")({ ...helpers, compact });
     await require("./scripts/file-evidence-tests.cjs")({ ...helpers, factory, load, compact, jiti, piRoot });
     await require("./scripts/compaction-format-tests.cjs")({ ...helpers, compact });
@@ -694,11 +662,6 @@ async function main() {
       assert.match(result, /\[subagent reached the 2-turn limit;[^\n]*\]$/, "incomplete marker survives truncation and write-up failures");
       require("./scripts/recovery-guidance-tests.cjs").checkNoFallbackTools(result);
     }
-    // Skip empty and cancelled compaction preparations without side effects.
-    const skipped = await ext.handlers.session_before_compact({ preparation: { messagesToSummarize: [], turnPrefixMessages: [] }, branchEntries: [], signal: new AbortController().signal }, ctx);
-    assert.equal(skipped, undefined);
-    const cancelled = await ext.handlers.session_before_compact({ preparation: {}, branchEntries: [], signal: aborted.signal }, ctx);
-    assert.equal(cancelled, undefined);
     await checkpointTests(ext, SessionManager, root);
     console.log("ALL TESTS PASSED — no live model calls");
   } finally {

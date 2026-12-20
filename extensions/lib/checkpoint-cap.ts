@@ -103,7 +103,7 @@ interface Row {
 }
 
 /** Stop as soon as the budget fits: 120-char previews, then 80, adjacent
- * tool-only prefixes, and finally the historical destructive cap.
+ * tool-only prefix folding, then row truncation or removal.
  * Every rung walks oldest first, across all spans (not just the new one).
  */
 export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (ids: string[]) => number = () => 0,

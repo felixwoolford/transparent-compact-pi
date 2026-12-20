@@ -5,7 +5,7 @@ const path = require("node:path");
 
 module.exports = async function configTests(h) {
   const { jiti, factory, load, SessionManager, root, makeContext, user, assistant, text, toolText, capControl } = h;
-  const { resolveConfig } = await jiti.import(path.join(__dirname, "../extensions/lib/config.ts"));
+  const { resolveConfig, legacySummarySelected, SETTINGS_ENTRY } = await jiti.import(path.join(__dirname, "../extensions/lib/config.ts"));
   const { SettingsManager } = await jiti.import("@earendil-works/pi-coding-agent");
   const keys = ["MECH_COMPACT_MAX_SUMMARY_PERCENT", "MECH_COMPACT_MAX_SUMMARY_CHARS", "MECH_COMPACT_LOOKUP_MODEL",
     "MECH_COMPACT_LOOKUP_TURNS", "MECH_COMPACT_LOOKUP_MAX_CALLS", "MECH_COMPACT_MAIN_AGENT_LOOKUP", "MECH_COMPACT_LOOKUP_SESSION_FILE"];
@@ -63,6 +63,16 @@ module.exports = async function configTests(h) {
     assert.deepEqual(resolve(settings, { MECH_COMPACT_LOOKUP_TURNS: "2oops", MECH_COMPACT_LOOKUP_MAX_CALLS: "1.5",
       MECH_COMPACT_MAX_SUMMARY_CHARS: "0", MECH_COMPACT_MAX_SUMMARY_PERCENT: "101", MECH_COMPACT_LOOKUP_MODEL: " " }), resolve(settings));
     assert.deepEqual(resolve({ lookupSessionFile: "/ignored/file.jsonl" }), defaults, "history source stays environment-only");
+
+    const oldFile = { transparentCompact: { compactionMethod: "summary" } };
+    const oldEntry = { type: "custom", customType: "transparent-compact:compaction-method", data: { method: "summary" } };
+    const patch = (compactionMethod) => ({ type: "custom", customType: SETTINGS_ENTRY, data: { compactionMethod } });
+    assert(legacySummarySelected(oldFile, []));
+    assert(legacySummarySelected({}, [oldEntry, patch("invalid")]));
+    assert(!legacySummarySelected(oldFile, [oldEntry, patch("verbatim")]));
+    assert(!legacySummarySelected({}, [oldEntry, patch(null)]));
+    assert(legacySummarySelected(oldFile, [patch("verbatim"), patch(null)]));
+    assert(legacySummarySelected({}, [patch("summary")]));
 
     console.log("== Pi file settings: trusted project merge, independent instances, and reload ==");
     const cwd = path.join(root, "config-project"), agentDir = path.join(root, "config-agent");

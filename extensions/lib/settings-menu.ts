@@ -16,12 +16,11 @@ const clean = (text: string) => stripVTControlCharacters(text).replace(/[\x00-\x
 const same = (a: unknown, b: unknown) => a === b ||
   (validCapBudget(a) && validCapBudget(b) && a.unit === b.unit && a.value === b.value);
 const labels: Record<PreferenceKey, string> = {
-  compactionMethod: "Compaction method", capMode: "Cap mode", capBudget: "Cap budget",
+  capMode: "Cap mode", capBudget: "Cap budget",
   maxUserPromptChars: "User prompt limit", maxAssistantProseChars: "Assistant prose limit",
   lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
-  compactionMethod: "Summary uses Pi's original compaction, effectively disabling transparent-compact. Context pruning is incompatible; context_lookup remains available but may be used less effectively.",
   capMode: "Warn asks before trimming; on trims automatically; off disables the verbatim cap.",
   capBudget: "Enter a percentage, characters (c), or estimated tokens (t), e.g. 25%, 80000c, 20000t. Tokens use 4 characters each.",
   maxUserPromptChars: "Characters to keep per user prompt in verbatim checkpoint prose. 0 disables this limit; prompt submission and history are unchanged.",
@@ -33,7 +32,6 @@ const descriptions: Record<PreferenceKey, string> = {
 };
 export function settingText(key: PreferenceKey, value: Preferences[PreferenceKey]): string {
   if (key === "capBudget") return capBudgetText(value as Preferences["capBudget"]);
-  if (key === "compactionMethod" && value === "summary") return "summary (Pi original)";
   if (key === "mainAgentLookup") return value ? "direct (experimental)" : "subagent";
   if (typeof value === "boolean") return value ? "on" : "off";
   return key === "lookupModel" && !value ? "session model" : String(value);
@@ -159,8 +157,7 @@ export async function pickSettings(ctx: ExtensionContext, state: ReturnType<type
     };
     const beginEdit = () => {
       const key = PREFERENCE_KEYS[cursor], current = value(key);
-      if (key === "compactionMethod") edit(key, current === "verbatim" ? "summary" : "verbatim");
-      else if (key === "capMode") { const modes = ["warn", "on", "off"] as const; edit(key, modes[(modes.indexOf(current as any) + 1) % modes.length]); }
+      if (key === "capMode") { const modes = ["warn", "on", "off"] as const; edit(key, modes[(modes.indexOf(current as any) + 1) % modes.length]); }
       else if (typeof current === "boolean") edit(key, !current);
       else if (key === "lookupModel") {
         modelItems = lookupModelItems(ctx);
@@ -289,7 +286,7 @@ export async function pickSettings(ctx: ExtensionContext, state: ReturnType<type
   });
 }
 
-export function registerSettingsMenu(pi: ExtensionAPI, afterApply: (previous: Preferences, next: Preferences, ctx: ExtensionContext) => void): void {
+export function registerSettingsMenu(pi: ExtensionAPI): void {
   pi.registerCommand("compact-settings", {
     description: "Configure compaction and recovery; apply to session or save project/global defaults",
     handler: async (args, ctx) => {
@@ -332,7 +329,6 @@ export function registerSettingsMenu(pi: ExtensionAPI, afterApply: (previous: Pr
         }
         if (Object.keys(patch).length) pi.appendEntry(SETTINGS_ENTRY, patch);
         const next = preferenceState(pi.getSettings(), ctx.sessionManager.getBranch()).values;
-        afterApply(state.values, next, ctx);
         ctx.ui.notify(saved ? `Compaction settings applied and saved to ${saved}.${locked && "mainAgentLookup" in changes ? " Recovery default applies to new sessions only." : ""}`
           : "Compaction settings applied to this session.", "info");
         // Reload rebinds recovery tools and refreshes Pi's cached file settings.

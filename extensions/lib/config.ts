@@ -3,9 +3,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 /** Persistent preferences come from Pi's effective settings. */
 export interface CapBudget { unit: "chars" | "tokens" | "percent"; value: number }
 export type CapMode = "on" | "off" | "warn";
-export type CompactionMethod = "verbatim" | "summary";
 export interface Preferences {
-  compactionMethod: CompactionMethod;
   capMode: CapMode;
   capBudget: CapBudget;
   maxUserPromptChars: number;
@@ -16,7 +14,6 @@ export interface Preferences {
   mainAgentLookup: boolean;
 }
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
-  compactionMethod: "verbatim",
   capMode: "warn",
   capBudget: { unit: "percent", value: 25 },
   maxUserPromptChars: 4000,
@@ -29,13 +26,13 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
 export type PreferenceKey = keyof Preferences;
 export type PreferencePatch = { [K in PreferenceKey]?: Preferences[K] | null };
 export const SETTINGS_ENTRY = "transparent-compact:settings";
-export const METHOD_ENTRY = "transparent-compact:compaction-method";
+const LEGACY_METHOD_ENTRY = "transparent-compact:compaction-method";
 export const CAP_ENTRY = "transparent-compact:cap-compaction";
 export const MAIN_MODE_ENTRY = "transparent-compact:main-agent-lookup";
 // DEPRECATED: legacy autoFilter settings and transparent-compact:auto-filter
 // session entries are intentionally ignored. TODO(1.x.x): remove this note and
 // the associated autoFilter compatibility fixtures; do not restore the option.
-export const PREFERENCE_KEYS: PreferenceKey[] = ["compactionMethod", "capMode", "capBudget", "maxUserPromptChars", "maxAssistantProseChars",
+export const PREFERENCE_KEYS: PreferenceKey[] = ["capMode", "capBudget", "maxUserPromptChars", "maxAssistantProseChars",
   "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
 
 export function validCapBudget(value: unknown): value is CapBudget {
@@ -56,7 +53,6 @@ export function capBudgetText(budget: CapBudget): string {
 }
 export function validPreference(key: PreferenceKey, value: unknown): boolean {
   switch (key) {
-    case "compactionMethod": return value === "verbatim" || value === "summary";
     case "capMode": return value === "on" || value === "off" || value === "warn";
     case "capBudget": return validCapBudget(value);
     case "maxUserPromptChars":
@@ -73,6 +69,20 @@ export function recoveryLocked(entries: readonly SessionEntry[]): boolean {
 
 function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/** Deprecated summary setting: read only to warn users, never to select a writer. */
+export function legacySummarySelected(settings: unknown, entries: readonly SessionEntry[]): boolean {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type !== "custom") continue;
+    const data = object(entry.data);
+    const method = entry.customType === SETTINGS_ENTRY ? data.compactionMethod
+      : entry.customType === LEGACY_METHOD_ENTRY ? data.method : undefined;
+    if (method === "summary" || method === "verbatim") return method === "summary";
+    if (method === null) break; // Use the file setting.
+  }
+  return object(object(settings).transparentCompact).compactionMethod === "summary";
 }
 
 function integer(value: unknown, minimum: number): number | undefined {
@@ -112,7 +122,6 @@ export function resolveConfig(settings: unknown, env: Record<string, string | un
 export function preferenceState(settings: unknown, entries: readonly SessionEntry[], env: Record<string, string | undefined> = process.env) {
   const cfg = resolveConfig(settings, env), file = object(object(settings).transparentCompact);
   const defaults: Preferences = {
-    compactionMethod: validPreference("compactionMethod", file.compactionMethod) ? file.compactionMethod as CompactionMethod : DEFAULT_PREFERENCES.compactionMethod,
     capMode: validPreference("capMode", file.capMode) ? file.capMode as CapMode : DEFAULT_PREFERENCES.capMode,
     capBudget: cfg.defaultCapBudget,
     maxUserPromptChars: integer(file.maxUserPromptChars, 0) ?? DEFAULT_PREFERENCES.maxUserPromptChars,
@@ -131,9 +140,8 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     if (entry.type !== "custom") continue;
     const data = object(entry.data);
     if (entry.customType === SETTINGS_ENTRY) apply(data);
-    // These are also written by the cap-confirmation flow and existing session controls.
+    // Also written by the cap-confirmation flow.
     else if (entry.customType === CAP_ENTRY) apply({ capMode: data.mode, capBudget: data.budget });
-    else if (entry.customType === METHOD_ENTRY) apply({ compactionMethod: data.method });
   }
   const values = { ...defaults, ...overrides };
   return { values, defaults, overrides };

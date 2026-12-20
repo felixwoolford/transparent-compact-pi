@@ -179,13 +179,13 @@ module.exports = async function (h) {
   manager.appendCompaction("Builtin model summary", task, 1000);
   assert.equal(start(), undefined);
   const modelSummary = project();
-  assert.equal(reminders(modelSummary).length, 0, "summary mode does not replay an obsolete managed checklist");
+  assert.equal(reminders(modelSummary).length, 0, "an inherited model summary does not replay an obsolete managed checklist");
   const native = modelSummary.find(isRawCheckpoint);
   assert(native, "Pi's own summary retains its native role");
   assert.match(convertToLlm([native])[0].content[0].text, /<summary>\nBuiltin model summary\n<\/summary>/);
   manager.branch(verbatimLeaf);
   manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
-  assert.equal(reminders(project()).length, 1, "changing only the method setting does not change existing context");
+  assert.equal(reminders(project()).length, 1, "a retired summary setting does not change existing context");
 
   await runtimeTests(h);
 };

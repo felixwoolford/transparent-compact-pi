@@ -35,19 +35,18 @@ import { buildSessionProjection, SessionManager } from "@earendil-works/pi-codin
 import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { capSpans, isProseLine, limitProseLines, renderToolLine, renderToolStub, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
-import { CAP_ENTRY, parseCapBudget, capBudgetText, sessionPreferences } from "./lib/config.js";
+import { CAP_ENTRY, parseCapBudget, capBudgetText, legacySummarySelected, sessionPreferences } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
 import { registerSettingsMenu } from "./lib/settings-menu.js";
 import { displayedCustomText, expandTargets, expansionDigest, formatExpansionResult, pairedToolResults } from "./lib/context-expansion.js";
 import type { ExpansionAnchor, ExpansionQuery, ExpansionResult, ExpansionTarget } from "./lib/context-expansion.js";
 import { ToolRenderer, TOOL_DISPLAY_EXPLANATION } from "./lib/tool-stubs/renderer.mjs";
-import { checkpointPath } from "./lib/tool-stubs/display.mjs";
 import { Locations } from "./lib/tool-stubs/locations.mjs";
 import type { ToolLines, ToolStub } from "./lib/checkpoint-cap.js";
 import { FILTER_EXPLANATION, PREFLAG_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns,
   filterSpans, pickFilteredTurns, turnOwners } from "./lib/turn-filter.js";
 import type { FilterTurn, TurnSpan, ReadPosition } from "./lib/turn-filter.js";
-import { readPath as fileEvidenceKey, readCatalog, readRetentionState, selectedReads, renderRetainedReads, retainedReadOutputs, retainReadSpans, READ_RETENTION_ENTRY } from "./lib/read-retention.js";
+import { readCatalog, readRetentionState, selectedReads, renderRetainedReads, retainedReadOutputs, retainReadSpans, READ_RETENTION_ENTRY } from "./lib/read-retention.js";
 import type { ReadOutput, ReadRetention } from "./lib/read-retention.js";
 import { pickRetainedReads } from "./lib/read-retention-ui.js";
 import { CHECKPOINT_EXPLANATION, RECOVERY_HISTORY_NOTE, FIDELITY_EXPLANATION, fidelityMessages, fidelitySpans, locateSlots, expandCheckpoint, frameCheckpoint,
@@ -59,7 +58,6 @@ import type { ContextEstimate, NoticeTokens, TurnFidelities, TurnSelection, Turn
 // ============================================================================
 
 const MECH_KIND = "mech-compact";
-const SUMMARY_COMPACTION_WARNING = "Summary uses Pi's original model-generated compaction, effectively disabling transparent-compact's compaction features. It is incompatible with context pruning and provides no verbatim guarantee for summarized content. context_lookup remains available, but may be used less effectively. Switching back before summary compaction runs preserves the existing verbatim context. Switching back afterward does not undo summarization: only subsequent verbatim spans retain the guarantee.";
 const MIXED_CONTEXT_WARNING = "**Mixed context: earlier material is model-summarized, not verbatim.** The verbatim guarantee applies only to the labelled verbatim spans and uncompacted tail. The model-summary base may omit or reinterpret details; use `context_lookup` to recover original history.";
 
 // Internal output limits, not user preferences.
@@ -71,7 +69,7 @@ const cfg = {
   lookupAnswerMaxChars: 12_000,
 };
 
-// Cap policy is session/branch state, separate from the compaction method.
+// Cap policy is session/branch state.
 interface CapSettings { mode: CapMode; budget: CapBudget }
 
 function capSettings(entries: SessionEntry[], settings: unknown): CapSettings {
@@ -113,7 +111,6 @@ async function chooseCapBudget(pi: ExtensionAPI, ctx: ExtensionContext, signal: 
         ctx.ui.notify("transparent-compact: cannot resolve percentage cap without the model's context window; choose a c/t budget or turn the cap off.", "error");
         return null;
       }
-      // Exactly the existing cap's test, including its minimum 500-char line budget.
       const needsTrim = size.lineChars > Math.max(500, limit - size.overhead);
       if (state.mode !== "warn" || !needsTrim) return limit;
       const warning = `Verbatim ${operation} would trim content: ~${(size.overhead + size.lineChars).toLocaleString()} conversation/retained-read chars; budget ${capBudgetText(state.budget)} (${limit.toLocaleString()} chars).`;
@@ -580,17 +577,12 @@ function spanOpen(n: number, compactedAt: string, reason: string, covers?: strin
   return `<compacted-span n="${n}"${covers ? ` covers="${covers}"` : ""} compacted-at="${compactedAt}" trigger="${reason}">`;
 }
 
-/**
- * The base = the most recent compaction entry on the branch that is NOT a
- * mech-compact entry with details.span — i.e. a model-generated summary or a
- * legacy (nested-format) mech checkpoint. Everything before it is covered by
- * its opaque summary text. Spans = mech entries with details.span after the
- * base, oldest first. Spans before the base are deliberately NOT re-rendered
- * (the base is opaque; the session holds the raw history).
- */
 interface LocationEntry { id: string; key: string; kind: string; value: string; display: string }
 type StoredSpan = TurnSpan & { at: string; reason: string; from?: string; to?: string };
 
+/** The summary writer is retired. Treat saved model summaries and pre-span
+ * mechanical checkpoints as opaque bases. Render only spans after the newest
+ * base; earlier raw history stays recoverable. */
 function collectBaseAndSpans(branchEntries: SessionEntry[]): {
   base: { kind: "model-summary" | "legacy-checkpoint"; at: string; summary: string } | null;
   spans: StoredSpan[];
@@ -794,35 +786,6 @@ function applyTurnSelection(choices: FilterTurn[], result: TurnSelection, prefla
       if (selected.has(turn.id)) keptAsides.delete(turn.id); else keptAsides.add(turn.id);
     }
   }
-}
-
-// Remove file-list traces belonging only to excluded turns. A path also used
-// by a kept turn stays listed; filtering is not a claim that mutations were undone.
-function excludedFilePaths(entries: SessionEntry[], excluded: Set<string>, firstKeptEntryId: string, cwd: string): Set<string> {
-  const owners = turnOwners(entries), removed = new Set<string>(), kept = new Set<string>();
-  const cut = entries.findIndex((entry) => entry.id === firstKeptEntryId);
-  for (const entry of entries.slice(0, cut)) {
-    if (entry.type !== "message") continue;
-    const m = entry.message as any;
-    const calls = m.role === "assistant" ? (m.content ?? []).filter((b: any) => b.type === "toolCall")
-      : m.role === "toolResult" ? m.nestedCalls?.calls ?? [] : [];
-    for (const call of calls) {
-      if (!["read", "write", "edit"].includes(call.name) || typeof call.arguments?.path !== "string") continue;
-      (excluded.has(owners.get(entry.id) ?? "") ? removed : kept).add(fileEvidenceKey(call.arguments.path, cwd));
-    }
-  }
-  return new Set([...removed].filter((file) => !kept.has(file)));
-}
-
-function checkpointEvidence(entries: SessionEntry[], firstKeptEntryId: string, cwd: string,
-  readRetention: ReadRetention, readFiles: string[], modifiedFiles: string[], excluded: Set<string>) {
-  if (!excluded.size) return { readRetention, readFiles, modifiedFiles };
-  const removedPaths = excludedFilePaths(entries, excluded, firstKeptEntryId, cwd);
-  return {
-    readRetention,
-    readFiles: readFiles.filter((file) => !removedPaths.has(fileEvidenceKey(file, cwd))),
-    modifiedFiles: modifiedFiles.filter((file) => !removedPaths.has(fileEvidenceKey(file, cwd))),
-  };
 }
 
 const RECOVERY_SOURCE_GUIDANCE = "Re-read project files for their current contents. Prefer lookup for what was observed earlier or to avoid repeating slow external research or expensive computations; cheap local rereads and recomputations remain reasonable.";
@@ -1273,7 +1236,6 @@ const SHOW_FIELDS = {
 };
 
 // Keep the incomplete-findings marker outside the truncated write-up.
-// Normal successful answers remain unchanged.
 function lookupPartialFindings(text: string, marker: string): string {
   const status = truncateHead(marker, 1_000); // Provider error messages can be large too.
   const budget = cfg.lookupAnswerMaxChars - status.length - 1;
@@ -1560,14 +1522,14 @@ function consecutiveLookups(ctx: { sessionManager: { getBranch: () => SessionEnt
 // ============================================================================
 
 export default function (pi: ExtensionAPI) {
-  // Resolve from the active branch; never cache settings across tree navigation.
-  const compactionMethod = (entries: SessionEntry[]) => sessionPreferences(pi.getSettings(), entries).compactionMethod;
-  registerSettingsMenu(pi, (previous, next, ctx) => {
-    if (previous.compactionMethod === next.compactionMethod) return;
-    const entries = ctx.sessionManager.getBranch();
-    if (next.compactionMethod === "summary") ctx.ui.notify(recoveryText(entries, SUMMARY_COMPACTION_WARNING), "warning");
-    else if (collectBaseAndSpans(entries).base?.kind === "model-summary") ctx.ui.notify(recoveryText(entries, MIXED_CONTEXT_WARNING), "warning");
-  });
+  registerSettingsMenu(pi);
+  const warnedLegacySummary = new Set<string>();
+  const warnLegacySummary = (ctx: ExtensionContext, entries: SessionEntry[]) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    if (warnedLegacySummary.has(sessionId) || !legacySummarySelected(pi.getSettings(), entries)) return;
+    warnedLegacySummary.add(sessionId);
+    ctx.ui.notify("transparent-compact: the saved summary compaction setting is no longer supported. New checkpoints are verbatim; existing summaries remain readable.", "warning");
+  };
   // Only bridge a specific /filter-later (or /fl) submission to its actual persisted user
   // message. The next input clears a failed/handled submission, so it cannot
   // accidentally flag a later ordinary prompt. Durable state uses raw entries.
@@ -1586,7 +1548,10 @@ export default function (pi: ExtensionAPI) {
     pi.appendEntry(PREFLAG_ENTRY, { timestamp: event.message.timestamp });
   });
   pi.on("session_shutdown", clearAsideSubmission);
-  pi.on("session_tree", clearAsideSubmission);
+  pi.on("session_tree", (_event, ctx) => {
+    clearAsideSubmission();
+    warnLegacySummary(ctx, ctx.sessionManager.getBranch());
+  });
 
   // Starting/resuming a run persists the checklist AFTER the starting user
   // message. Existing branch history, not an in-memory flag, prevents repeats.
@@ -1640,9 +1605,6 @@ export default function (pi: ExtensionAPI) {
       if (!ctx.isIdle() || ctx.hasPendingMessages()) {
         ctx.ui.notify("Wait until the agent is idle and queued messages have been handled before submitting an aside.", "warning"); return;
       }
-      if (compactionMethod(ctx.sessionManager.getBranch()) !== "verbatim") {
-        ctx.ui.notify(`/${name} requires verbatim compaction. Change the method in /compact-settings first.`, "error"); return;
-      }
       clearAsideSubmission();
       requestedAside = { sessionId: ctx.sessionManager.getSessionId(), text: args };
       try {
@@ -1667,9 +1629,6 @@ export default function (pi: ExtensionAPI) {
       }
       const entries = ctx.sessionManager.getBranch();
       const compaction = latestVerbatimCompaction(entries);
-      if (compactionMethod(entries) !== "verbatim") {
-        ctx.ui.notify(`${command} requires verbatim compaction.`, "error"); return;
-      }
       const catalog = readCatalog(entries, ctx.cwd);
       let retention = readRetentionState(entries, ctx, catalog);
       if (!compaction) {
@@ -1686,7 +1645,7 @@ export default function (pi: ExtensionAPI) {
         pi.appendEntry(READ_RETENTION_ENTRY, result);
         ctx.ui.notify("Read retention saved for future verbatim compactions.", "info"); return;
       }
-      const canonical = compaction.details as { span: StoredSpan; readRetention: ReadRetention; readFiles: string[]; modifiedFiles: string[] };
+      const canonical = compaction.details as { span: StoredSpan; readRetention: ReadRetention };
       if (!canonical.span) {
         ctx.ui.notify("This checkpoint has no editable canonical spans. Use /compact-filtered first.", "error"); return;
       }
@@ -1729,9 +1688,8 @@ export default function (pi: ExtensionAPI) {
           now: canonical.span.at, rebuildExisting: true, spanLines: [], filteredTurnIds: [...pruned],
           fullProseTurnIds: restored, textModes: text, fidelity: modes, slots: placements, presentation, expansionTargets,
           firstKeptEntryId: compaction.firstKeptEntryId,
-          ...checkpointEvidence(entries, compaction.firstKeptEntryId, ctx.cwd,
-            retention, canonical.readFiles, canonical.modifiedFiles, pruned),
-          cwd: ctx.cwd, maxUserPromptChars, maxAssistantProseChars, notify: preview ? () => {} : (message) => ctx.ui.notify(message, "warning"),
+          readRetention: retention, cwd: ctx.cwd, maxUserPromptChars, maxAssistantProseChars,
+          notify: preview ? () => {} : (message) => ctx.ui.notify(message, "warning"),
           chooseCap: preview ? async () => {
             if (capMode === "off") return undefined;
             const limit = capBudgetChars(capBudget, ctx.model?.contextWindow);
@@ -1815,9 +1773,6 @@ export default function (pi: ExtensionAPI) {
       if (!ctx.isIdle() || ctx.hasPendingMessages()) {
         ctx.ui.notify("Wait until the agent is idle and queued messages have been handled before filtering turns.", "warning"); return;
       }
-      if (compactionMethod(ctx.sessionManager.getBranch()) !== "verbatim") {
-        ctx.ui.notify("/compact-filtered requires verbatim compaction. Change the method in /compact-settings first.", "error"); return;
-      }
       const sessionId = ctx.sessionManager.getSessionId(), leafId = ctx.sessionManager.getLeafId();
       try {
         // compact() is callback-based. Wait for completion, not merely dispatch,
@@ -1884,7 +1839,8 @@ export default function (pi: ExtensionAPI) {
     }, `${RECOVERY_SOURCE_GUIDANCE} ${RECOVERY_SCOPE_RULE}`);
     clearAsideSubmission();
     const entries = ctx.sessionManager.getBranch();
-    if (compactionMethod(entries) === "verbatim" && collectBaseAndSpans(entries).base?.kind === "model-summary") {
+    warnLegacySummary(ctx, entries);
+    if (collectBaseAndSpans(entries).base?.kind === "model-summary") {
       ctx.ui.notify(recoveryText(entries, MIXED_CONTEXT_WARNING), "warning");
     }
 
@@ -1897,13 +1853,10 @@ export default function (pi: ExtensionAPI) {
       async getSuggestions(lines, cursorLine, cursorCol, options) {
         const suggestions = await current.getSuggestions(lines, cursorLine, cursorCol, options);
         if (!suggestions || !/^\/\S*$/.test(suggestions.prefix)) return suggestions;
-        const method = compactionMethod(ctx.sessionManager.getBranch());
         return {
           ...suggestions,
           items: suggestions.items.map((item) => item.value === "compact"
-            ? { ...item, description: method === "verbatim"
-              ? "Manually compact with transparent-compact"
-              : "Manually compact with summary compaction" }
+            ? { ...item, description: "Manually compact with transparent-compact" }
             : item),
         };
       },
@@ -1916,51 +1869,13 @@ export default function (pi: ExtensionAPI) {
   // Mechanical compaction
   // --------------------------------------------------------------------------
   pi.on("session_before_compact", async (event, ctx) => {
-    const { preparation, branchEntries, reason, signal } = event;
-    if (!preparation) return;
-    if (signal?.aborted) return;
-    if (preparation.messagesToSummarize.length === 0 && preparation.turnPrefixMessages.length === 0) return;
-    if (compactionMethod(ctx.sessionManager.getBranch()) === "summary") {
-      const revision = latestFilterRevision(branchEntries);
-      const textModes = turnTextModes(branchEntries);
-      if (revision || Object.keys(turnFidelities(branchEntries)).length || Object.keys(textModes).length) {
-        // Pi prepares from the saved compaction, not our request projection.
-        // Summary mode must consume the revised checkpoint too, rather than
-        // resurrecting filtered text or dropping standalone restorations.
-        const active = latestVerbatimCompaction(branchEntries)!;
-        preparation.previousSummary = projectCheckpoint([{ role: "compactionSummary", summary: active.summary, tokensBefore: active.tokensBefore, timestamp: 0 }], branchEntries)
-          .map((message) => message.role === "compactionSummary" ? message.summary : previewMessages([message]).join("\n")).join("\n\n");
-        const canonical = latestVerbatimCompaction(branchEntries)!.details as {
-          readRetention: ReadRetention; readFiles: string[]; modifiedFiles: string[];
-        };
-        const visible = checkpointEvidence(branchEntries, preparation.firstKeptEntryId, ctx.cwd,
-          readRetentionState(branchEntries, ctx), canonical.readFiles, canonical.modifiedFiles,
-          new Set([...filteredTurns(branchEntries), ...Object.keys(textModes)]));
-        const ops = preparation.fileOps;
-        ops.read = new Set(visible.readFiles);
-        ops.edited = new Set(visible.modifiedFiles);
-        ops.written = new Set();
-        for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
-          const calls = message.role === "assistant" ? message.content.filter((block) => block.type === "toolCall")
-            : message.role === "toolResult" ? message.nestedCalls?.calls ?? [] : [];
-          for (const call of calls) {
-            const file = (call.arguments as { path?: unknown } | undefined)?.path;
-            if (typeof file !== "string" || !file) continue;
-            if (call.name === "read") ops.read.add(file);
-            else if (call.name === "write") ops.written.add(file);
-            else if (call.name === "edit") ops.edited.add(file);
-          }
-        }
-      }
-      return; // No override: Pi runs its normal model-generated compaction.
-    }
-
-    // No disk snapshot: pi retains the full raw branch in its session.
-
-    // 1) Cumulative file lists: pi only carries lists from pi-generated
-    //    compactions (fromHook=false), so we carry our own forward.
-    let retainingReads = false;
     try {
+      const { preparation, branchEntries, reason, signal } = event;
+      if (signal?.aborted || !preparation) return { cancel: true };
+      if (preparation.messagesToSummarize.length === 0 && preparation.turnPrefixMessages.length === 0) return { cancel: true };
+
+      // 1) Pi carries file lists from Pi-generated compactions. Carry our
+      //    own cumulative lists forward from mechanical checkpoints.
       const fileOps = preparation.fileOps as { read: Set<string>; written: Set<string>; edited: Set<string> } | undefined;
       if (fileOps) {
         for (let i = branchEntries.length - 1; i >= 0; i--) {
@@ -2006,7 +1921,6 @@ export default function (pi: ExtensionAPI) {
       // 3) Explicit read choices apply independently after whole-turn filtering.
       const catalog = readCatalog(branchEntries, ctx.cwd);
       const canonicalRetained = readRetentionState(branchEntries, ctx, catalog);
-      retainingReads = selectedReads(catalog, canonicalRetained).length > 0;
       const excluded = new Set(filteredTurns(branchEntries));
       const keptAsides = new Set(keptAsideTurns(branchEntries));
       const fidelity = { ...turnFidelities(branchEntries) }, slots: TurnSlot[] = [];
@@ -2023,8 +1937,6 @@ export default function (pi: ExtensionAPI) {
           if (!turn.unavailable && !turn.deferred && proposed.has(turn.id)) excluded.add(turn.id);
       }
       const filteredTurnIds = [...excluded];
-      const evidence = checkpointEvidence(branchEntries, preparation.firstKeptEntryId, ctx.cwd,
-        canonicalRetained, canonicalReadFiles, canonicalModifiedFiles, excluded);
       const { maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), branchEntries);
       const summary = await buildMechanicalSummary({
         reason, // pi's raw reason, passed through unchanged
@@ -2040,7 +1952,7 @@ export default function (pi: ExtensionAPI) {
         spanFrom,
         spanTo,
         firstKeptEntryId: preparation.firstKeptEntryId,
-        ...evidence,
+        readRetention: canonicalRetained,
         cwd: ctx.cwd,
         maxUserPromptChars,
         maxAssistantProseChars,
@@ -2062,8 +1974,7 @@ export default function (pi: ExtensionAPI) {
           tokensBefore: preparation.tokensBefore,
           details: {
             kind: MECH_KIND,
-            // Canonical metadata stays reversible; only the rendered checkpoint
-            // masks file paths owned by excluded turns. Retained reads are independent.
+            // Keep cumulative file metadata independent of rendered turn choices.
             readFiles: canonicalReadFiles,
             modifiedFiles: canonicalModifiedFiles,
             readRetention: canonicalRetained,
@@ -2084,12 +1995,11 @@ export default function (pi: ExtensionAPI) {
         },
       };
     } catch (err) {
-      // Fail closed rather than discard explicit filtering, prose, fidelity or retention choices.
-      const preserveFiltering = preflaggedTurns(branchEntries).size > 0 || retainingReads || filteredTurns(branchEntries).length > 0 ||
-        fullProseTurns(branchEntries).length > 0 || Object.keys(turnFidelities(branchEntries)).length > 0 ||
-        Object.keys(turnTextModes(branchEntries)).length > 0;
-      ctx.ui?.notify?.(`transparent-compact: failed to build checkpoint (${errMsg(err)}); ${preserveFiltering ? "compaction cancelled" : "falling back to Pi's summary compaction"}`, "error");
-      return preserveFiltering ? { cancel: true } : undefined;
+      // An unhandled hook error or no result would let Pi generate a summary.
+      try {
+        ctx.ui?.notify?.(`transparent-compact: compaction cancelled; could not build a verbatim checkpoint (${errMsg(err)}).`, "error");
+      } catch { /* A notification failure must not allow fallback. */ }
+      return { cancel: true };
     }
   });
 
