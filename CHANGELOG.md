@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.4
+
+- Fix a Pi 1.10.0 TUI startup crash when another extension adds autocomplete
+  trigger characters. Thanks to [@pungggi](https://github.com/pungggi) for
+  identifying and reporting the bug in [#3](https://github.com/felixwoolford/transparent-compact-pi/issues/3).
+
 ## 0.14.3
 
 - Fix `context_lookup` so the subagent inherits the main agent’s current thinking

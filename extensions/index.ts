@@ -1892,7 +1892,8 @@ export default function (pi: ExtensionAPI) {
     // Older Pi versions without this API keep their original description.
     if (ctx.mode !== "tui" || typeof ctx.ui.addAutocompleteProvider !== "function") return;
     ctx.ui.addAutocompleteProvider((current) => ({
-      get triggerCharacters() { return current.triggerCharacters; },
+      // Pi assigns the merged triggers to the outermost provider.
+      triggerCharacters: current.triggerCharacters,
       async getSuggestions(lines, cursorLine, cursorCol, options) {
         const suggestions = await current.getSuggestions(lines, cursorLine, cursorCol, options);
         if (!suggestions || !/^\/\S*$/.test(suggestions.prefix)) return suggestions;

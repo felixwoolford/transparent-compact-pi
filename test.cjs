@@ -191,6 +191,10 @@ async function methodTests(factory, SessionManager, root, { updateSettings, pref
   assert.equal((await suggest()).items[0].description, "Manually compact with transparent-compact");
   assert.deepEqual(forwarded, [["/comp"], 0, 5, options]);
   assert.deepEqual(provider.triggerCharacters, ["#"]);
+  // Pi writes the merged triggers to the outermost wrapper.
+  provider.triggerCharacters = ["#", ":"];
+  assert.deepEqual(provider.triggerCharacters, ["#", ":"]);
+  assert.deepEqual(current.triggerCharacters, ["#"]);
   assert.equal(provider.applyCompletion(["/comp"], 0, 5, original.items[0], "/comp"), completion);
   assert.equal(provider.shouldTriggerFileCompletion(["/comp"], 0, 5), false);
   assert.equal(wrap({ ...current, shouldTriggerFileCompletion: undefined }).shouldTriggerFileCompletion([], 0, 0), true);
