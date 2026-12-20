@@ -476,7 +476,8 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
       assert(session.isIdle, "compaction is no longer busy");
       return interact(["esc"])(factory);
     } };
-    await session.bindExtensions({ mode: "tui", uiContext: runtimeUi });
+    await session.bindExtensions({ mode: "tui", uiContext: runtimeUi,
+      commandContextActions: { navigateTree: (id, options) => session.navigateTree(id, options) } });
     const beforeCompact = runtimeManager.getLeafId();
     await session.prompt("/filter-turns");
     assert.equal(runtimeManager.getLeafId(), beforeCompact, "filtering before compaction leaves the branch untouched");
@@ -495,6 +496,20 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     runtimeUi.custom = interact(["esc"]);
     await session.prompt("/filter-turns");
     assert.equal(runtimeManager.getLeafId(), revision.id);
+    // A late failure restoring a pruned turn must leave the last successful
+    // revision in force in the real agent request, not just in the picker.
+    const append = runtimeManager.appendCustomEntry.bind(runtimeManager);
+    let failedRevision;
+    runtimeManager.appendCustomEntry = (type, data) => {
+      const id = append(type, data);
+      if (type === FILTER_REVISION_ENTRY) { failedRevision = id; throw new Error("late revision failure"); }
+      return id;
+    };
+    runtimeUi.custom = interact(["z", " ", "enter", "enter"]);
+    try { await session.prompt("/filter-turns"); }
+    finally { runtimeManager.appendCustomEntry = append; }
+    assert(failedRevision && runtimeManager.getBranch().every((e) => e.id !== failedRevision));
+    assert.equal(runtimeManager.getBranch().findLast((e) => e.customType === FILTER_REVISION_ENTRY).id, revision.id);
     await session.prompt("Continue the useful task.");
     assert.equal(requests.length, 1);
     assert(!JSON.stringify(requests[0]).includes("RUNTIME_LOW_VALUE"));

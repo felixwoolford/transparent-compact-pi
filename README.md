@@ -12,8 +12,6 @@ This extension is aimed at addressing two main issues that other compaction tech
 
 `transparent-compact` is also a mechanical compression + retrieval system, but its design keeps manipulation of conversation text to a minimum and maximises the agent's awareness of its own compacted state, with the aim of avoiding confabulation and encouraging accurate retrieval of historical details. [This study](https://arxiv.org/abs/2610.20116) found that this approach performed particular well with lightweight models and with frontier models as well.
 
-Compaction works particularly well with manual pruning of the context. This allows you to decide which parts of the session remain important to the current work, without having to commit to a particular branching point with /tree or decide at the time of the prompt with something like claude's /btw.
-
 The extension is particularly suited to capable local models with reasonably large context windows (over 128k tokens), such as Qwen 3.8 27B running on llama.cpp with an RTX 5090, but it is also effective with frontier models and larger context windows. 
 
 ## Install
@@ -46,62 +44,31 @@ No additional setup is required. The agent can autonomously recover missing deta
 
 I find that compaction with this method is so fast and disrupts the agent's behaviour so little that it is beneficial to use manual compaction much more aggressively than with the default model summary -- whenever there is a natural break in the task rather than when the context is reaching the window limit. This keeps the agent's context lean and focussed on the current task. I recommend experimenting to find what compaction strategies best suit your work style.
 
-## Advanced/Optional: manually filter turns
+## Advanced / Optional: manually editing your context
 
-While the agent is idle, use `/filter-turns` to edit the current checkpoint. If there’s no checkpoint yet, run `/compact` first.
+One of the advantages of keeping the original conversation structure is that you can decide retrospectively which parts of a session are worth keeping in context.
 
-Each selection covers a user message and all following activity up to the next user message:
+### Filter turns
 
-| Mode | What stays in context |
-| --- | --- |
-| **PROSE + SIG** `[ ]` | Conversation text and compact tool signatures (default) |
-| **PRUNED** `[X]` | A marker in place of the turn; separately retained reads still appear |
-| **USER ONLY** `[U]` | Only the user's input |
-| **PROSE ONLY** `[P]` | User and assistant text, without tool signatures or tool output |
-| **FULL PROSE** `[+]` | Untrimmed user and assistant text with compact tool signatures; available only on turns marked `*` (i.e. turns with exceptionally long prose)|
-| **PROSE+TOOLS** `[○]` | Full user and assistant text and full tool arguments and results; thinking markers only |
-| **FULL** `[■]` | All recorded content, including thinking and images |
-| **LOCKED** `[-]` | Not available for editing |
+While the agent is idle, run `/filter-turns` to edit the current checkpoint. If you don't have one yet, run `/compact` first.
 
-Navigate with **↑/↓**; use **←/→** to collapse or expand details. Press **Space** to cycle **PROSE + SIG → PROSE ONLY → PRUNED → PROSE + SIG**. From any other editable mode, **Space** goes straight to **PRUNED**. Press **f** to cycle through all available modes.
+You can prune individual turns, ranges of turns or entire compaction groups. You can also adjust how much detail is retained.
 
-Press **Enter** to review changes, then **Enter** again to save; **Esc** goes back or cancels.
+The editor lets you browse the conversation, search for particular topics, preview the agent's view of the resulting checkpoint and estimate the impact of your changes on context usage.
 
-The editor estimates the token cost of each turn in its selected mode, the total context size, and how much your changes save or cost.
+I find that browsing just the user prompts is a particularly effective way of navigating a long session and identifying stretches of work that are no longer relevant.
 
-You can restore filtered turns later. Choices persist in the current session branch through later compactions and reloads. Turns overlapping Pi's retained recent history are locked until they can be filtered as a whole.
+If you already know you're going on a tangent, you can use `/fl <message>` (filter later) to send a normal message and flag that turn for automatic pruning once it's fully compacted.
 
-PROSE+TOOLS and FULL can use substantial context. FULL includes only what was recorded; provider and model limitations can still affect thinking and images.
+### Retain reads
 
-### Manual context editing and caching
+You can also do the opposite of pruning and keep specific read files in context that compaction would normally remove, by using `/retain-reads`.
 
-Like compaction, manual context edits will reduce prompt-cache reuse for the next model request, so frequent edits of the retained reads or turn filters are discouraged, and the best time to adjust them is just after compaction, before the next request.
+This is particularly useful for relatively static documents such as specifications, plans or project constraints that you'd like the agent to keep in mind throughout a session.
 
-The extension never automatically modifies the context outside of Pi's usual compaction trigger. The user is expected to control the filtering system, or simply ignore it when not needed.
-Treat filtering/pruning/read-retention as useful tools when the situation calls for them, not necessary to the use of the compaction system.
+Retained reads are historical snapshots, not live references to files. For frequently changing files, it's usually better to have the agent re-read them as needed.
 
-### Flag an aside
-
-```text
-/fl <message>  # send a turn and flag it for pruning
-```
-
-Flagged turns are pruned at the next manual or automatic compaction that places them fully outside the retained recent history. Until then, they remain in context and are locked in the filtering editor.
-
-Use `/filter-turns` to keep or restore a flagged turn. Manually restored turns stay restored.
-
-`/fl` (filter later) sends a normal conversation turn, not an isolated aside.
-
-## Advanced/Optional: Retain reads
-
-Use `/retain-reads` while the agent is idle to keep selected text-read outputs verbatim in the checkpoint. Each file can be **OFF**, **FIRST**, or **LATEST**. In the picker, controls are as in the turn-filtering picker.
-
-Retention survives turn filtering. Retained outputs are historical snapshots of the read tool output, not current file contents. 
-The intended purpose of this is for fairly static documents like a spec or set of constraints that make sense to sit in a certain point of the context (likely near the start) and shouldn't be lost. Basically like extensions of the `AGENTS.md`. In many cases, for example for frequently updated files, it may be more suitable to simply instruct the agent to re-read as needed. Use it as you see fit though. I would be interested to hear about how people incorporate this feature into their workflows.
-
-### Automatic read retention
-
-Nothing is retained automatically, but files can be declared for retention in `AGENTS.md` or `CLAUDE.md` like so:
+You can also declare files for automatic retention in `AGENTS.md` or `CLAUDE.md`:
 
 ```text
 <retain-reads>
@@ -110,8 +77,15 @@ latest: docs/WORKING-NOTES.md
 </retain-reads>
 ```
 
-Use one literal path per line, relative to the instruction file. Plain paths default to FIRST; `latest:` selects the latest read. These declarations do not read files themselves. Manual choices override the defaults.
+Paths are relative to the instruction file. By default the first read is retained; `latest:` selects the most recent. These declarations don't cause files to be read automatically.
 
+### Notes on manual context editing
+
+- The manual context editors are entirely optional, you can get the benefits of the core transparent compaction system without ever using them.
+- Changes are reversible. The original session history is preserved, and each save creates a restore point in `/tree`.
+- Editing context can reduce prompt-cache reuse. The best time to make changes is generally just after compaction, before continuing the conversation.
+
+The [Filtering turns and retaining reads guide](docs/FILTERING.md) has more detailed usage and design explanations.
 
 ## Settings menu and configuration
 

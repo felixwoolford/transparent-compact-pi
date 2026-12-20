@@ -1,8 +1,13 @@
+# Note on this doc
+
+This doc is entirely agent-maintained and intentionally highly detailed. For users, the readme may be enough to get you started on ordinary usage.
+
 # transparent-compact-pi design
 
 Maintenance reference for `0.16.0`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
-see [the README](../README.md). Verify design claims against the code and behavior tests.
+see [the README](../README.md) and [Filtering turns and retaining reads](FILTERING.md).
+Verify design claims against the code and behavior tests.
 
 ## How it works
 
@@ -243,9 +248,11 @@ This is not the save preview. Even pruned and text-only turns have their
 uncapped prose and signatures; headers show the actual draft mode. Canonical rows carry validated
 location references through read insertion and grouping. For native, edited, split or locked turns
 use the uncompacted Pi projection instead, respecting explicit replacements and omissions. Only
-native drafts offer full calls and results; only FULL offers recorded thinking. Payloads, including
-separately retained reads, start folded. The reader navigates by turn, section and wrapped line;
-it wraps visible sections on demand, not the whole range. Pruning keeps prose visible. If a
+native drafts offer full calls and results; only FULL offers recorded thinking. In projected
+turns, match separately retained copies by result entry ID and show them in place of the
+otherwise hidden result, never alongside a native result. All payloads start folded.
+The reader navigates by turn, section and wrapped line; it wraps visible sections on demand,
+not the whole range. Pruning keeps prose visible. If a
 mode change removes a focused native payload, focus returns to the owning turn. Only draft
 edits, not navigation or reading view switches, refresh the estimate.
 
@@ -342,6 +349,13 @@ would move to its parent. The revision remains the last entry on the edited bran
 Pi hides custom entries in the default tree. `/tree` → Ctrl-L (labelled entries) → the
 **Before** label → **No summary** resumes from the marker, excluding the edit and all later
 entries on that branch without deleting them. This does not revert filesystem changes.
+Navigation alone changes only the in-memory leaf. Append a message on the restored branch
+before quitting Pi to make that branch the one reopened on resume.
+
+Some Pi versions advance the leaf before attempting to persist an entry. If a revision or
+read policy append throws after advancing it, navigate back to the marker without a summary
+and verify the leaf before clearing the label. The label removal then records the restored
+branch. If navigation fails, keep the bookmark and warn that the edit may still be active.
 
 The last matching revision after the active mechanical compaction wins, including after reload,
 resume and tree navigation. Missing optional mode maps on that revision mean empty selections,

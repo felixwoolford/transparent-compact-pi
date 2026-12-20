@@ -32,7 +32,7 @@ import { clampThinkingLevel, contentText, normalizeContext, uuidv7 } from "@eare
 import type { Message as AiMessage, Model, Tool as AiTool } from "@earendil-works/pi-ai";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { capSpans, isProseLine, labelOpaqueToolRows, limitProseLines, renderToolLine, renderToolStub,
   validatedToolLines, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
@@ -599,8 +599,8 @@ const RESTORE_POINT_ENTRY = "transparent-compact:restore-point";
 /** A dedicated, non-message node is an exact /tree target even after another
  * revision. Never label the user's leaf: it may already have a bookmark, or
  * selecting it may rewind to its parent and put text in the editor. */
-function saveContextEdit(pi: ExtensionAPI, ctx: ExtensionContext, command: "/filter-turns" | "/retain-reads",
-  changes: number, commit: () => void): string {
+async function saveContextEdit(pi: ExtensionAPI, ctx: ExtensionCommandContext, command: "/filter-turns" | "/retain-reads",
+  changes: number, commit: () => void): Promise<string> {
   const manager = ctx.sessionManager, parent = manager.getLeafId();
   pi.appendEntry(RESTORE_POINT_ENTRY);
   const point = manager.getLeafEntry();
@@ -609,14 +609,39 @@ function saveContextEdit(pi: ExtensionAPI, ctx: ExtensionContext, command: "/fil
   const unit = command === "/filter-turns" ? "turn" : "file";
   const detail = changes ? `${changes} ${unit}${changes === 1 ? "" : "s"} changed` : "retained reads refreshed";
   const label = `Before ${command} · ${detail} · ${point.id}`;
-  // setLabel itself appends an entry. Keep the actual revision as the leaf.
-  pi.setLabel(point.id, label);
-  try { commit(); }
-  catch (error) {
-    if (manager.getLabel(point.id) === label) pi.setLabel(point.id, undefined);
-    throw error;
+  const restore = `Restore: /tree → Ctrl-L → ${label} → No summary. Send a message on the restored branch before quitting so Pi resumes there.`;
+  // Older Pi versions advance the in-memory leaf before writing to disk.
+  // Newer ones unwind a failed append themselves. Never attach a cleanup
+  // entry to a failed revision: that would keep the edit on the active path.
+  const rewind = async (failure: string) => {
+    try {
+      const result = await ctx.navigateTree(point.id, { summarize: false });
+      if (result.cancelled || manager.getLeafId() !== point.id) throw new Error("Pi did not return to the restore point");
+    } catch (rollback) {
+      const recovery = manager.getLabel(point.id) === label ? restore : `Check /tree for entry ${point.id}.`;
+      throw new Error(`${failure}. Rollback failed: ${errMsg(rollback)}. The edit may still be active. ${recovery}`);
+    }
+  };
+  let beforeWrite = manager.getLeafId();
+  try {
+    pi.setLabel(point.id, label);
+    beforeWrite = manager.getLeafId();
+    commit();
+  } catch (error) {
+    if (manager.getLeafId() !== beforeWrite) await rewind(errMsg(error));
+    // Clearing the label also records the restored branch for the next resume.
+    if (manager.getLabel(point.id) === label) {
+      const beforeCleanup = manager.getLeafId();
+      try { pi.setLabel(point.id, undefined); }
+      catch (cleanup) {
+        const failure = `${errMsg(error)}. Restore point cleanup failed: ${errMsg(cleanup)}`;
+        if (manager.getLeafId() !== beforeCleanup) await rewind(failure);
+        throw new Error(`${failure}. Previous context active in memory. ${restore}`);
+      }
+    }
+    throw new Error(`${errMsg(error)}. Previous context still active.`);
   }
-  return `Restore: /tree → Ctrl-L → ${label} → No summary.`;
+  return restore;
 }
 
 function checkpointLocations(entries: SessionEntry[]): LocationEntry[] {
@@ -697,7 +722,7 @@ function preparedMessageSources(entries: SessionEntry[], messages: AgentMessage[
 }
 
 function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set<string>, firstKeptEntryId: string,
-  retained: ReadOutput[], selected = excluded, prose?: { maxUserPromptChars: number; maxAssistantProseChars: number; full: Set<string> }): FilterTurn[] {
+  retained: ReadOutput[], selected = excluded, prose?: { maxUserPromptChars: number; maxAssistantProseChars: number; full: Set<string> }) {
   const fidelity = turnFidelities(entries), textModes = turnTextModes(entries);
   const owners = turnOwners(entries), flagged = preflaggedTurns(entries);
   const cut = entries.findIndex((entry) => entry.id === firstKeptEntryId);
@@ -733,7 +758,7 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
       if (limited && limited[index] !== line) truncated.add(owner);
     });
   }
-  return entries.filter((entry) => entry.type === "message" && entry.message.role === "user").map((entry) => {
+  const choices = entries.filter((entry) => entry.type === "message" && entry.message.role === "user").map((entry): FilterTurn => {
     const content = lines.get(entry.id) ?? [];
     const deferred = tailOwners.has(entry.id);
     const unavailable = deferred ? (flagged.has(entry.id) ? undefined : "in retained recent tail")
@@ -752,6 +777,7 @@ function filterChoices(entries: SessionEntry[], spans: TurnSpan[], excluded: Set
       lines: content, locationRefs: locationRefs.get(entry.id), selected: excluded.has(entry.id) || (!unavailable && selected.has(entry.id)),
       filtered: excluded.has(entry.id), deferred, unavailable };
   });
+  return { choices, retainedReads: inline.placed };
 }
 
 function applyTurnSelection(choices: FilterTurn[], result: TurnSelection, preflags: Set<string>,
@@ -1672,7 +1698,7 @@ export default function (pi: ExtensionAPI) {
 
   const filterTurns = {
     description: "Choose checkpoint turn modes, including full prose for truncated turns; no compaction",
-    handler: async (args: string, ctx: ExtensionContext, reads = false) => {
+    handler: async (args: string, ctx: ExtensionCommandContext, reads = false) => {
       const command = reads ? "/retain-reads" : "/filter-turns";
       if (args.trim()) { ctx.ui.notify(`Usage: ${command}`, "error"); return; }
       if (ctx.mode !== "tui" || !ctx.hasUI) {
@@ -1700,7 +1726,7 @@ export default function (pi: ExtensionAPI) {
           }
           const changes = readChanges(result);
           if (!changes) { ctx.ui.notify("No read-retention changes.", "info"); return; }
-          const restore = saveContextEdit(pi, ctx, command, changes, () => pi.appendEntry(READ_RETENTION_ENTRY, result));
+          const restore = await saveContextEdit(pi, ctx, command, changes, () => pi.appendEntry(READ_RETENTION_ENTRY, result));
           ctx.ui.notify(`Read retention saved for future verbatim compactions.\n${restore}`, "info"); return;
         }
         const canonical = compaction.details as { span: StoredSpan; readRetention: ReadRetention };
@@ -1725,7 +1751,7 @@ export default function (pi: ExtensionAPI) {
         let retainedReadsChanged = !reads && retentionDiffers(retention);
         const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id))]);
         const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), entries);
-        const choices = filterChoices(entries, collectBaseAndSpans(entries).spans, excluded,
+        const { choices, retainedReads } = filterChoices(entries, collectBaseAndSpans(entries).spans, excluded,
           compaction.firstKeptEntryId, selectedReads(catalog, retention), proposed,
           { maxUserPromptChars, maxAssistantProseChars, full: previousFullProse });
         const renderCheckpoint = (pruned: Set<string>, modes: TurnFidelities, restored: Set<string>, text: TurnTextModes,
@@ -1789,7 +1815,7 @@ export default function (pi: ExtensionAPI) {
           retainedReadsChanged = retentionDiffers(retention);
         } else {
           const result = await pickFilteredTurns(ctx, choices, signal, estimateSelection, retainedReadsChanged,
-            { entries, locations: checkpointLocations(entries), previewCheckpoint });
+            { entries, locations: checkpointLocations(entries), retainedReads, previewCheckpoint });
           if (result === undefined) return;
           changes = applyTurnSelection(choices, result, preflags, excluded, keptAsides, fidelity, fullProse, textModes);
         }
@@ -1811,11 +1837,11 @@ export default function (pi: ExtensionAPI) {
           ...(Object.keys(textModes).length ? { textModes } : {}),
           ...(fullProse.size ? { fullProseTurnIds: [...fullProse] } : {}),
           ...(Object.keys(fidelity).length ? { fidelity, slots } : {}) };
-        const restore = saveContextEdit(pi, ctx, command, changes, () => pi.appendEntry(FILTER_REVISION_ENTRY, revision));
+        const restore = await saveContextEdit(pi, ctx, command, changes, () => pi.appendEntry(FILTER_REVISION_ENTRY, revision));
         const notice = capMode === "warn" && capChange ? `\n${capNoticeText(capChange)}` : "";
         ctx.ui.notify(`Checkpoint context updated. No additional history compacted; recent messages and boundary unchanged.${notice}\n${restore}`, "info");
       } catch (error) {
-        ctx.ui.notify(`Checkpoint context update cancelled: ${errMsg(error)}`, "error");
+        ctx.ui.notify(`Checkpoint context update failed: ${errMsg(error)}`, "error");
       }
     },
   };
@@ -1952,7 +1978,7 @@ export default function (pi: ExtensionAPI) {
       const preflags = preflaggedTurns(branchEntries);
       if (preflags.size > 0) {
         const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id) && !fullProse.has(id) && !textModes[id])]);
-        const choices = filterChoices(branchEntries, [...collectBaseAndSpans(branchEntries).spans, span],
+        const { choices } = filterChoices(branchEntries, [...collectBaseAndSpans(branchEntries).spans, span],
           excluded, preparation.firstKeptEntryId, selectedReads(catalog, canonicalRetained), proposed);
         for (const turn of choices)
           if (!turn.unavailable && !turn.deferred && proposed.has(turn.id)) excluded.add(turn.id);

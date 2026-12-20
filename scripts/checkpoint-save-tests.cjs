@@ -7,18 +7,24 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
   const lib = (name) => jiti.import(path.resolve(__dirname, `../extensions/lib/${name}.ts`));
   const { CAP_ENTRY, SETTINGS_ENTRY } = await lib("config");
   const { FILTER_REVISION_ENTRY } = await lib("turn-filter");
-  const { READ_RETENTION_ENTRY } = await lib("read-retention");
+  const { READ_RETENTION_ENTRY, retentionOverrides } = await lib("read-retention");
   const { contextReserve, messageTokens } = await lib("turn-context");
   const enter = "\r", down = "\x1b[B", cancel = "\x1b";
   const kb = { matches: (value, action) => value === ({ confirm: enter, down, cancel })[action.split(".").at(-1)] };
   const theme = { fg: (_color, s) => s, bg: (_color, s) => s, bold: (s) => s };
 
-  function fixture(name) {
-    const cwd = path.join(root, name), manager = SessionManager.inMemory(cwd), ext = load(factory, { current: manager });
+  function fixture(name, persist = false) {
+    const cwd = path.join(root, name), manager = persist ? SessionManager.create(cwd, root) : SessionManager.inMemory(cwd);
+    const ext = load(factory, { current: manager });
     const notices = [], capNotices = [];
     const noDialog = () => assert.fail("the cap must not open a dialog");
     const ctx = { ...makeContext(manager, cwd), model: { contextWindow: 100000, maxTokens: 4096 },
       getSystemPrompt: () => "Test system prompt", mode: "tui", hasUI: true, isIdle: () => true, hasPendingMessages: () => false,
+      navigateTree: async (id, options) => {
+        assert.equal(options.summarize, false);
+        manager.branch(id);
+        return { cancelled: false };
+      },
       abort: () => assert.fail("A fitting projection must not abort"), ui: { select: noDialog, input: noDialog, notify: (message, level) => {
         notices.push(message);
         if (message.includes("by the size cap")) {
@@ -125,6 +131,66 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
   const rejected = await failed.edit("filter-turns", ["x"]);
   assert.match(failed.notices.at(-1), /revision write failed/);
   assert(!rejected.revision && !rejected.added.some(({ id }) => failed.manager.getLabel(id)));
+
+  console.log("== Failed persistence after Pi advances the leaf: active branch, resume and refused rollback ==");
+  for (const command of ["filter-turns", "retain-reads"]) {
+    const f = fixture(`persist-${command}`, true), { manager } = f;
+    const ids = [f.add("KEEP_ORIGINAL"), ...f.read("file.md", "READ_BODY")];
+    const filter = command === "filter-turns";
+    if (filter) await f.compact(ids, f.add("Tail")); // Also cover read policy before compaction.
+    const before = manager.getLeafId(), persist = manager._persist.bind(manager);
+    let failedId;
+    manager._persist = (entry) => {
+      if (entry.customType === (filter ? FILTER_REVISION_ENTRY : READ_RETENTION_ENTRY)) {
+        failedId = manager.getLeafId();
+        assert.equal(failedId, entry.id, "fail after in-memory insertion, not before it");
+        throw new Error("simulated disk write failure");
+      }
+      persist(entry);
+    };
+    const result = await f.edit(command, [filter ? "x" : " "]);
+    assert(failedId && !result.revision);
+    assert.match(f.notices.at(-1), /simulated disk write failure/);
+    for (const session of [manager, SessionManager.open(manager.getSessionFile())]) {
+      const branch = session.getBranch();
+      assert(branch.some((e) => e.id === before) && !branch.some((e) => e.id === failedId), "never append cleanup below a failed write");
+      assert.deepEqual(retentionOverrides(branch), {});
+      const messages = session.buildSessionContext().messages;
+      const projected = f.ext.handlers.context_with_system({ messages }, { ...f.ctx, sessionManager: session })?.messages ?? messages;
+      assert(JSON.stringify(projected).includes("KEEP_ORIGINAL"));
+    }
+  }
+  // A disk that remains full can also reject the label-clear entry. Do not
+  // leave it as a missing parent for a later, successful conversation turn.
+  const full = fixture("disk-full", true);
+  const original = await full.compact([full.add("Keep me")], full.add("Tail"));
+  const persist = full.manager._persist.bind(full.manager);
+  full.manager._persist = (entry) => {
+    if (entry.customType === FILTER_REVISION_ENTRY || (entry.type === "label" && !entry.label)) throw new Error("disk full");
+    persist(entry);
+  };
+  await full.edit("filter-turns", ["x"]);
+  assert.match(full.notices.at(-1), /disk full/);
+  full.manager._persist = persist;
+  full.add("Next turn");
+  const resumed = SessionManager.open(full.manager.getSessionFile()).getBranch();
+  assert(resumed.some((entry) => entry.id === original.id) && !resumed.some((entry) => entry.customType === FILTER_REVISION_ENTRY));
+
+  for (const cancelled of [true, false]) {
+    const f = fixture(`refused-${cancelled}`);
+    await f.compact([f.add("Original")], f.add("Tail"));
+    const append = f.manager.appendCustomEntry.bind(f.manager);
+    f.manager.appendCustomEntry = (type, data) => {
+      const id = append(type, data);
+      if (type === FILTER_REVISION_ENTRY) throw new Error("late failure");
+      return id;
+    };
+    f.ctx.navigateTree = async () => ({ cancelled }); // A host may also return success without moving.
+    const { added } = await f.edit("filter-turns", ["x"]);
+    const label = f.manager.getLabel(added[0].id);
+    assert(label && f.notices.at(-1).includes(label), "an unconfirmed rollback must leave a usable bookmark");
+    assert.match(f.notices.at(-1), /may still be active/);
+  }
 
   const floor = fixture("dictionary-cap");
   const floorIds = [floor.add("x".repeat(390)), ...floor.read(`docs/${"p".repeat(105)}.md`, "content"), floor.add("Second turn")];

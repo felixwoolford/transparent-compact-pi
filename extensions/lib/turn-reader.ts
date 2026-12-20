@@ -36,7 +36,7 @@ function compactParts(turn: FilterTurn, locations: Map<string, string>): Part[] 
 
 /** For a split/locked turn, an explicit context edit or a native draft, use
  * the entire projected turn instead of merging partial or stale span rows. */
-function projectedParts(messages: AgentMessage[], mode: TurnMode): Part[] {
+function projectedParts(messages: AgentMessage[], mode: TurnMode, retained: ReadonlyMap<AgentMessage, string>): Part[] {
   const native = mode === "tools" || mode === "full";
   const parts: Part[] = [];
   for (const msg of messages) {
@@ -54,8 +54,12 @@ function projectedParts(messages: AgentMessage[], mode: TurnMode): Part[] {
           } else parts.push(activity("Thinking", "[Thinking omitted]"));
         }
       }
-    } else if (msg.role === "toolResult" && native) {
-      parts.push(activity(`Result · ${singleLine(msg.toolName)}${msg.isError ? " · error" : ""}`, () => messageText(msg.content)));
+    } else if (msg.role === "toolResult") {
+      // Native modes already show the complete result. In compacted modes only
+      // show retained copies, at their projected result position, never by path.
+      const read = retained.get(msg);
+      if (native) parts.push(activity(`Result · ${singleLine(msg.toolName)}${msg.isError ? " · error" : ""}`, () => messageText(msg.content)));
+      else if (read !== undefined) parts.push(activity("Retained read", () => read));
     } else if (msg.role === "bashExecution" && !msg.excludeFromContext) {
       parts.push(activity("Bash", native ? () => `${msg.command}\n${msg.output}` : snippet(msg.command)));
     } else if (msg.role === "custom" && msg.display && msg.customType !== "transparent-compact:reorient") {
@@ -78,7 +82,7 @@ export function inspectionSource(history: TurnHistory | undefined, modeOf: (turn
     const mode = draft === "tools" || draft === "full" ? draft : "prose";
     if (cached?.mode === mode) return cached.parts;
     const parts = history && (projection.needed(turn) || mode === "tools" || mode === "full")
-      ? projectedParts(projection.messages(turn), mode) : compactParts(turn, locations);
+      ? projectedParts(projection.messages(turn), mode, projection.retained) : compactParts(turn, locations);
     cache.set(turn, { mode, parts });
     return parts;
   };

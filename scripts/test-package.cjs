@@ -36,7 +36,7 @@ async function main() {
       if (file === "extensions/index.ts" || file === "skills/context-retrieval/SKILL.md") checkNoFallbackTools(content);
     }
   }
-  for (const resource of ["extensions/index.ts", "extensions/lib/checkpoint-cap.ts", "extensions/lib/main-agent-lookup.ts", "extensions/lib/main-agent-retrieval.md", "skills/context-retrieval/SKILL.md", "CHANGELOG.md", "docs/DESIGN.md"]) {
+  for (const resource of ["extensions/index.ts", "extensions/lib/checkpoint-cap.ts", "extensions/lib/main-agent-lookup.ts", "extensions/lib/main-agent-retrieval.md", "skills/context-retrieval/SKILL.md", "CHANGELOG.md", "docs/DESIGN.md", "docs/FILTERING.md"]) {
     assert(packedPaths.has(resource), `npm package includes ${resource}`);
   }
   assert(!packedPaths.has("docs/figure_atlas.pdf"), "npm package excludes the figures PDF");

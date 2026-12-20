@@ -203,7 +203,8 @@ export function renderRetainedReads(catalog: ReadFile[], state: ReadRetention, e
  */
 export function retainReadSpans<T extends TurnSpan>(spans: T[], reads: ReadOutput[], excluded: Set<string>) {
   const selected = new Map(reads.map((read) => [read.entryId, read]));
-  const placed = new Set<string>();
+  // Share the exact rendered copies with the turn reader by result entry ID.
+  const placed = new Map<string, string>();
   const rendered = spans.map((span) => {
     const positions = new Map<number, ReadOutput[]>();
     for (const position of span.readPositions ?? []) {
@@ -211,13 +212,13 @@ export function retainReadSpans<T extends TurnSpan>(spans: T[], reads: ReadOutpu
       if (!read || placed.has(read.entryId)) continue;
       if (!Number.isSafeInteger(position.index) || position.index < 0 || position.index > span.lines.length)
         throw new Error(`Invalid retained-read position for ${read.entryId}.`);
-      placed.add(read.entryId);
+      placed.set(read.entryId, renderRetainedRead(read, excluded));
       const at = positions.get(position.index) ?? []; at.push(read); positions.set(position.index, at);
     }
     const lines: string[] = [], turnIds: (string | null)[] = [], protectedLines: number[] = [], indices = new Map<number, number>();
     for (let index = 0; index <= span.lines.length; index++) {
       for (const read of positions.get(index) ?? []) {
-        protectedLines.push(lines.length); lines.push(renderRetainedRead(read, excluded)); turnIds.push(read.owner);
+        protectedLines.push(lines.length); lines.push(placed.get(read.entryId)!); turnIds.push(read.owner);
       }
       if (index === span.lines.length) break;
       indices.set(index, lines.length);
@@ -228,5 +229,5 @@ export function retainReadSpans<T extends TurnSpan>(spans: T[], reads: ReadOutpu
     return { ...span, lines, turnIds, tools, protectedLines,
       expansionAnchors: remapExpansionAnchors(span.expansionAnchors, indices) };
   });
-  return { spans: rendered, unplaced: reads.filter((read) => !placed.has(read.entryId)) };
+  return { spans: rendered, placed, unplaced: reads.filter((read) => !placed.has(read.entryId)) };
 }

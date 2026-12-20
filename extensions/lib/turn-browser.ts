@@ -8,6 +8,7 @@ import type { FilterTurn } from "./turn-filter.js";
 /** Transient editor inputs, never serialized with a checkpoint or revision. */
 export interface TurnHistory {
   entries: SessionEntry[];
+  retainedReads?: ReadonlyMap<string, string>; // compacted result entry ID → folded copy
   locations: { id: string; kind: string; display: string; value: string }[];
 }
 
@@ -172,6 +173,7 @@ export function turnProjection(history?: TurnHistory) {
   const entries = history?.entries ?? [];
   let owners: ReturnType<typeof turnOwners> | undefined, projected: Map<string, AgentMessage[]> | undefined;
   const edited = new Set<string>();
+  const retained = new Map<AgentMessage, string>();
   for (const entry of entries) if (entry.type === "context_edit") {
     owners ??= turnOwners(entries);
     const owner = owners.get(entry.targetId);
@@ -185,6 +187,8 @@ export function turnProjection(history?: TurnHistory) {
         const owner = owners.get(sourceEntry.id);
         if (!owner || !messages.length) continue;
         const group = projected.get(owner) ?? [];
+        const read = history?.retainedReads?.get(sourceEntry.id);
+        if (read !== undefined) for (const msg of messages) if (msg.role === "toolResult") retained.set(msg, read);
         group.push(...messages);
         projected.set(owner, group);
       }
@@ -199,7 +203,7 @@ export function turnProjection(history?: TurnHistory) {
     const prompt = messages(turn)[0];
     return { ...turn, label: `[User]: ${prompt?.role === "user" ? messageText(prompt.content) : "[Prompt unavailable in projected history]"}` };
   };
-  return { relabel, needed, messages };
+  return { relabel, needed, messages, retained };
 }
 
 interface SearchField { source: string; text: string; lower: string }

@@ -237,6 +237,34 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
       assert(done, "interaction completes"); return result;
     } finally { component.dispose(); }
   };
+  console.log("== Detailed reader: retained results survive prompt edits, respect result edits and never duplicate native results ==");
+  const edited = rig(), prompt = edited.append(user("ORIGINAL_PROMPT"));
+  const pinned = edited.read("docs/SPEC.md", "PINNED_RESULT");
+  edited.read("unselected.md", "UNSELECTED_RESULT");
+  await edited.compact(edited.append(user("Tail")));
+  edited.manager.appendContextEdit(prompt, { content: "REPLACED_PROMPT" });
+  const examine = async (inspectResults = true) => {
+    const frames = {};
+    const capture = (name) => (screen) => { frames[name] = screen; };
+    const results = ["j", "j", "j", "j", "right", capture("open"), "esc", "f", "e", capture("native"), "esc", "esc", "y"];
+    edited.ctx.ui.custom = interact(["c", capture("checkpoint"), "esc", "z", "e", capture("folded"),
+      ...(inspectResults ? results : ["esc", "esc"])], 38);
+    await edited.ext.commands["filter-turns"].handler("", edited.ctx);
+    return frames;
+  };
+  const viewed = await examine();
+  assert(viewed.checkpoint.includes("PINNED_RESULT"));
+  assert(viewed.folded.includes("REPLACED_PROMPT") && viewed.folded.includes("▶ Retained read"));
+  assert(!/ORIGINAL_PROMPT|PINNED_RESULT|UNSELECTED_RESULT/.test(viewed.folded));
+  assert(viewed.open.includes("PINNED_RESULT") && !viewed.open.includes("UNSELECTED_RESULT"));
+  assert(!viewed.native.includes("Retained read") && viewed.native.match(/Result · read/g)?.length === 2);
+  edited.manager.appendContextEdit(pinned, { content: "UPDATED_RESULT" });
+  const updated = await examine();
+  assert(updated.open.includes("UPDATED_RESULT") && !updated.open.includes("PINNED_RESULT"));
+  edited.manager.appendContextEdit(pinned, null);
+  const omittedRead = await examine(false);
+  assert(!/Retained read|PINNED_RESULT|UPDATED_RESULT|UNSELECTED_RESULT/.test(omittedRead.folded));
+
   // All pages of a pruned turn follow its one marker, even if the original
   // read episode crossed a compaction boundary. Restoring moves them back.
   const splitSources = JSON.stringify(split.manager.getBranch().filter((entry) => entry.type === "compaction"));

@@ -28,7 +28,8 @@
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
-    "docs/DESIGN.md"
+    "docs/DESIGN.md",
+    "docs/FILTERING.md"
   ],
   "scripts": {
     "build:shell-parser": "node scripts/build-shell-parser.cjs",
