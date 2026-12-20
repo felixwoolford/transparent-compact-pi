@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.5
+
+- Retire model-summary compaction and remove **Compaction method** from
+  `/compact-settings`. Failed verbatim compactions cancel instead of falling
+  back to summarization. Existing summaries remain readable; old `summary`
+  settings are ignored with a warning.
+- Save cap changes made in `/filter-turns` or `/retain-reads` with the checkpoint
+  revision. Cancelling the edit discards the pending cap change.
+- Ask for trimming confirmation in warn mode based on what the renderer will
+  actually shorten, including when the location dictionary pushes it over budget.
+- Use the same context estimate for protected turn previews and saves, including
+  active tool schemas and the re-orientation reminder. Reject over-budget
+  revisions before saving and keep the final request check.
+- Replace the [design reference](docs/DESIGN.md) with a guide that distinguishes
+  raw history, canonical spans, saved checkpoints, and actual model requests.
+
 ## 0.14.4
 
 - Fix a Pi 1.10.0 TUI startup crash when another extension adds autocomplete

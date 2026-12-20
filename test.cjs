@@ -447,6 +447,7 @@ async function main() {
     await require("./scripts/turn-filter-tests.cjs")({ ...helpers, factory, load, jiti, piRoot });
     await require("./scripts/turn-fidelity-tests.cjs")({ ...helpers, factory, load, jiti, piRoot });
     await require("./scripts/context-readout-tests.cjs")({ ...helpers, factory, load, jiti, piRoot });
+    await require("./scripts/checkpoint-save-tests.cjs")({ ...helpers, factory, load, jiti });
     await retiredSummaryTests(factory, SessionManager, root);
     await compactionFailureTests(factory, SessionManager, root);
     await require("./scripts/checkpoint-evidence-tests.cjs")({ ...helpers, compact });

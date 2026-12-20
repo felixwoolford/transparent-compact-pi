@@ -195,20 +195,13 @@ export function estimateContext(messages: AgentMessage[], ctx: ExtensionContext)
 
 export const messageTokens = (messages: AgentMessage[]) => messages.reduce((sum, m) => sum + (m.role === "bashExecution" && m.excludeFromContext ? 0 : estimateTokens(m) + 8), 0);
 
-/** Estimates, not a provider tokenizer. Keep output/framing headroom and check
- * again on each actual request, including its restored system/tool messages.
- */
-export function checkContextBudget(messages: AgentMessage[], ctx: ExtensionContext, includeSystem = false, fullProse = false): number {
-  const window = ctx.model?.contextWindow;
-  if (!window) throw new Error(`Cannot budget ${fullProse ? "protected prose" : "full-fidelity turns"} without the model's context window.`);
-  const tokens = messageTokens(messages) + (includeSystem ? Math.ceil((ctx.getSystemPrompt?.() ?? "").length / 4) : 0);
-  const reserve = contextReserve(ctx);
-  if (tokens + reserve > window) {
+export function checkContextBudget({ tokens, contextWindow, reserve }: ContextEstimate, fullProse = false): void {
+  if (!contextWindow) throw new Error(`Cannot budget ${fullProse ? "protected prose" : "full-fidelity turns"} without the model's context window.`);
+  if (tokens + reserve > contextWindow) {
     const name = fullProse ? "Protected turn context" : "Full-fidelity context";
     const modes = fullProse ? "FULL PROSE, PROSE+TOOLS or FULL" : "PROSE+TOOLS/FULL";
-    throw new Error(`${name} needs ~${tokens.toLocaleString()} input tokens plus ${reserve.toLocaleString()} reserved tokens (window ${window.toLocaleString()}). Change ${modes} turns to a size-capped mode or PRUNED with /filter-turns. Nothing was silently shortened.`);
+    throw new Error(`${name} needs ~${tokens.toLocaleString()} input tokens plus ${reserve.toLocaleString()} reserved tokens (window ${contextWindow.toLocaleString()}). Change ${modes} turns to a size-capped mode or PRUNED with /filter-turns. Nothing was silently shortened.`);
   }
-  return tokens;
 }
 
 export function retainedTailMessages(entries: SessionEntry[], boundary: string): AgentMessage[] {
@@ -224,12 +217,6 @@ export function checkpointContextMessages(summary: string, slots: TurnSlot[], fi
   const summaryMessage = { role: "compactionSummary" as const, summary, tokensBefore: 0, timestamp: 0 };
   const tail = retainedTailMessages(entries, boundary);
   return [...expandCheckpoint(summaryMessage, summary, slots, fidelity, entries, boundary), ...tail];
-}
-
-export function checkCheckpointBudget(summary: string, slots: TurnSlot[], fidelity: TurnFidelities,
-  entries: SessionEntry[], boundary: string, ctx: ExtensionContext, fullProse = false): void {
-  if (fullProse || Object.keys(fidelity).length)
-    checkContextBudget(frameCheckpoint(checkpointContextMessages(summary, slots, fidelity, entries, boundary)), ctx, true, fullProse);
 }
 
 /** UI-only, complete text/arguments/output preview; image bytes are identified,

@@ -50,7 +50,7 @@ import { readCatalog, readRetentionState, selectedReads, renderRetainedReads, re
 import type { ReadOutput, ReadRetention } from "./lib/read-retention.js";
 import { pickRetainedReads } from "./lib/read-retention-ui.js";
 import { CHECKPOINT_EXPLANATION, RECOVERY_HISTORY_NOTE, FIDELITY_EXPLANATION, fidelityMessages, fidelitySpans, locateSlots, expandCheckpoint, frameCheckpoint,
-  messageTokens, previewMessages, checkCheckpointBudget, checkContextBudget, isExpandedCheckpoint, checkpointContextMessages, retainedTailMessages, estimateContext } from "./lib/turn-context.js";
+  messageTokens, previewMessages, checkContextBudget, isExpandedCheckpoint, checkpointContextMessages, retainedTailMessages, estimateContext } from "./lib/turn-context.js";
 import type { ContextEstimate, NoticeTokens, TurnFidelities, TurnSelection, TurnSlot, TurnTextModes } from "./lib/turn-context.js";
 
 // ============================================================================
@@ -93,16 +93,28 @@ export function capDescription(state: CapSettings, contextWindow?: number): stri
   return `Verbatim compaction cap: ${state.mode}; budget ${capBudgetText(state.budget)} (${resolved}).`;
 }
 
-function persistCap(pi: ExtensionAPI, previous: CapSettings, next: CapSettings): void {
-  if (previous.mode !== next.mode || previous.budget.unit !== next.budget.unit || previous.budget.value !== next.budget.value)
-    pi.appendEntry(CAP_ENTRY, next);
+function persistCap(pi: ExtensionAPI, previous: CapSettings, next: CapSettings): boolean {
+  if (previous.mode === next.mode && previous.budget.unit === next.budget.unit && previous.budget.value === next.budget.value) return false;
+  pi.appendEntry(CAP_ENTRY, next);
+  return true;
 }
+
+interface CapAssessment { chars: number; wouldShorten: (limit: number) => boolean }
 
 // undefined means uncapped; null means cancel (never fall through to summary).
 async function chooseCapBudget(pi: ExtensionAPI, ctx: ExtensionContext, signal: AbortSignal | undefined,
-  reason: string, size: { overhead: number; lineChars: number }, operation = "compaction"): Promise<number | undefined | null> {
+  reason: string, size: CapAssessment, edit?: { initial: CapSettings; stage: (next: CapSettings) => void }): Promise<number | undefined | null> {
+  const operation = edit ? "checkpoint update" : "compaction";
   try {
-    let state = capSettings(ctx.sessionManager.getBranch(), pi.getSettings());
+    let state = edit?.initial ?? capSettings(ctx.sessionManager.getBranch(), pi.getSettings());
+    const setCap = (next: CapSettings) => {
+      if (edit) edit.stage(next);
+      else {
+        persistCap(pi, state, next);
+        ctx.ui.notify(capDescription(next, ctx.model?.contextWindow), "info");
+      }
+      state = next;
+    };
     for (;;) {
       if (signal?.aborted) return null;
       if (state.mode === "off") return undefined;
@@ -111,9 +123,8 @@ async function chooseCapBudget(pi: ExtensionAPI, ctx: ExtensionContext, signal: 
         ctx.ui.notify("transparent-compact: cannot resolve percentage cap without the model's context window; choose a c/t budget or turn the cap off.", "error");
         return null;
       }
-      const needsTrim = size.lineChars > Math.max(500, limit - size.overhead);
-      if (state.mode !== "warn" || !needsTrim) return limit;
-      const warning = `Verbatim ${operation} would trim content: ~${(size.overhead + size.lineChars).toLocaleString()} conversation/retained-read chars; budget ${capBudgetText(state.budget)} (${limit.toLocaleString()} chars).`;
+      if (state.mode !== "warn" || !size.wouldShorten(limit)) return limit;
+      const warning = `Verbatim ${operation} would trim content: ~${size.chars.toLocaleString()} conversation/retained-read chars; budget ${capBudgetText(state.budget)} (${limit.toLocaleString()} chars).`;
       if (!ctx.hasUI || typeof ctx.ui.select !== "function") {
         ctx.ui.notify(`${warning} Applying the cap because no interactive UI is available.`, "warning");
         return limit;
@@ -127,9 +138,7 @@ async function chooseCapBudget(pi: ExtensionAPI, ctx: ExtensionContext, signal: 
       if (signal?.aborted) return null;
       if (choice === "Apply trimming") return limit;
       if (choice === "Disable cap for this session") {
-        const next: CapSettings = { ...state, mode: "off" };
-        persistCap(pi, state, next);
-        ctx.ui.notify(capDescription(next, ctx.model?.contextWindow), "info");
+        setCap({ ...state, mode: "off" });
         return undefined;
       }
       if (choice !== "Change budget") return null;
@@ -142,11 +151,8 @@ async function chooseCapBudget(pi: ExtensionAPI, ctx: ExtensionContext, signal: 
           ctx.ui.notify("Invalid budget: use a positive integer with c/t, or a percentage greater than 0 and at most 100% (e.g. 80000c, 20000t, 25%).", "error");
           continue;
         }
-        const next = { ...state, budget };
-        persistCap(pi, state, next);
-        state = next;
-        ctx.ui.notify(capDescription(state, ctx.model?.contextWindow), "info");
-        break; // Recheck: a smaller/new budget may still require trimming.
+        setCap({ ...state, budget });
+        break;
       }
     }
   } catch (err) {
@@ -810,8 +816,12 @@ function latestVerbatimCompaction(entries: SessionEntry[]) {
   }
 }
 
+function reorientationText(entries: SessionEntry[], filtered: boolean, fidelity: boolean): string {
+  return `${recoveryText(entries, REORIENT_BLOCK)}${filtered ? `\n\n${FILTER_EXPLANATION}` : ""}${fidelity ? `\n\n${FIDELITY_EXPLANATION}` : ""}`;
+}
+
 function reorientationMessage(entries: SessionEntry[], compactionId: string, filtered = false, revisionId = compactionId, fidelity = false) {
-  return { customType: REORIENT_MESSAGE, content: `${recoveryText(entries, REORIENT_BLOCK)}${filtered ? `\n\n${FILTER_EXPLANATION}` : ""}${fidelity ? `\n\n${FIDELITY_EXPLANATION}` : ""}`,
+  return { customType: REORIENT_MESSAGE, content: reorientationText(entries, filtered, fidelity),
     display: false, details: { compactionId, ...(revisionId !== compactionId ? { revisionId } : {}) } };
 }
 
@@ -870,6 +880,21 @@ function contextNoticeTokens(messages: AgentMessage[], reminder: AgentMessage): 
   return notes;
 }
 
+function estimateCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext, opts: {
+  entries: SessionEntry[]; boundary: string; summary: string; slots: TurnSlot[]; fidelity: TurnFidelities; filtered: boolean;
+}, withNotices = false): ContextEstimate {
+  const { entries, boundary, summary, slots, fidelity, filtered } = opts;
+  const active = new Set(pi.getActiveTools());
+  const tools = pi.getAllTools().filter((tool) => active.has(tool.name))
+    .map(({ name, description, parameters }) => ({ name, description, parameters }));
+  const reminder: AgentMessage = { role: "custom", customType: REORIENT_MESSAGE, display: false, timestamp: 0,
+    content: reorientationText(entries, filtered, Object.keys(fidelity).length > 0) };
+  const messages = checkpointContextMessages(summary, slots, fidelity, entries, boundary);
+  const system = normalizeContext({ systemPrompt: ctx.getSystemPrompt(), tools, messages: [] }).messages;
+  const estimate = estimateContext([...system, ...frameCheckpoint(messages), reminder], ctx);
+  return { ...estimate, ...(withNotices ? { noticeTokens: contextNoticeTokens(messages, reminder) } : {}) };
+}
+
 async function buildMechanicalSummary(opts: {
   reason: string; // pi's raw reason: "manual" | "threshold" | "overflow"
   branchEntries: SessionEntry[];
@@ -896,7 +921,7 @@ async function buildMechanicalSummary(opts: {
   maxUserPromptChars: number;
   maxAssistantProseChars: number;
   notify: (msg: string) => void;
-  chooseCap: (size: { overhead: number; lineChars: number }) => Promise<number | undefined | null>;
+  chooseCap: (size: CapAssessment) => Promise<number | undefined | null>;
 }): Promise<string | undefined> {
   const guidance = (text: string) => recoveryText(opts.branchEntries, text);
   const { base, spans } = collectBaseAndSpans(opts.branchEntries);
@@ -955,7 +980,29 @@ async function buildMechanicalSummary(opts: {
   overhead += closingLine.length + 2;
   const displayLines = allSpans.map((span) => limitProseLines(span, opts.maxUserPromptChars, opts.maxAssistantProseChars));
   const lineChars = displayLines.reduce((total, span) => total + span.reduce((n, line) => n + line.length + 1, 0), 0);
-  const maxChars = await opts.chooseCap({ overhead: overhead + dictionaryCost(allLocationIds), lineChars });
+  const anchors = opts.expansionTargets && allSpans.map((span) => {
+    const rows = new Map<number, ExpansionAnchor[]>();
+    for (const anchor of span.expansionAnchors ?? []) {
+      const group = rows.get(anchor.index) ?? []; group.push(anchor); rows.set(anchor.index, group);
+    }
+    return rows;
+  });
+  let candidate: { limit?: number; capped: ReturnType<typeof capSpans>; targets: ExpansionTarget[]; shortened: boolean } | undefined;
+  const renderCap = (limit?: number) => {
+    if (candidate && candidate.limit === limit) return candidate;
+    const targets: ExpansionTarget[] = [];
+    const capped = capSpans(allSpans, limit === undefined ? undefined : Math.max(500, limit - overhead), dictionaryCost, guidance,
+      anchors && ((span, index, text, calls) => {
+        for (const anchor of anchors[span].get(index) ?? []) {
+          if (anchor.source.kind === "prose" && text === allSpans[span].lines[index]) continue;
+          const display = anchor.callIndex === undefined ? text : calls?.find((call) => call.index === anchor.callIndex)?.text;
+          if (display) targets.push({ text: display, source: anchor.source });
+        }
+      }), displayLines);
+    return candidate = { limit, capped, targets, shortened: capped.trimmed.some(Boolean) || capped.tightened.some(Boolean) };
+  };
+  const maxChars = await opts.chooseCap({ chars: overhead + lineChars + dictionaryCost(allLocationIds),
+    wouldShorten: (limit) => renderCap(limit).shortened });
   if (maxChars === null) return undefined;
   if (maxChars !== undefined && base && base.summary.length > maxChars)
     opts.notify(`transparent-compact: the base block alone is ${base.summary.length.toLocaleString()} chars (budget ${maxChars.toLocaleString()}); it is kept un-capped`);
@@ -965,22 +1012,9 @@ async function buildMechanicalSummary(opts: {
     opts.notify(`transparent-compact: FULL PROSE alone is ${fullProseChars.toLocaleString()} chars (budget ${maxChars.toLocaleString()}); it is kept un-capped`);
   if (maxChars !== undefined && nativeChars > maxChars)
     opts.notify(`transparent-compact: full-fidelity turns alone are ~${nativeChars.toLocaleString()} estimated chars (budget ${maxChars.toLocaleString()}); they are kept un-capped.`);
-  const anchors = allSpans.map((span) => {
-    const rows = new Map<number, ExpansionAnchor[]>();
-    for (const anchor of span.expansionAnchors ?? []) {
-      const group = rows.get(anchor.index) ?? []; group.push(anchor); rows.set(anchor.index, group);
-    }
-    return rows;
-  });
-  const capped = capSpans(allSpans, maxChars === undefined ? undefined : Math.max(500, maxChars - overhead), dictionaryCost, guidance,
-    opts.expansionTargets && ((span, index, text, calls) => {
-      for (const anchor of anchors[span].get(index) ?? []) {
-        if (anchor.source.kind === "prose" && text === allSpans[span].lines[index]) continue;
-        const display = anchor.callIndex === undefined ? text : calls?.find((call) => call.index === anchor.callIndex)?.text;
-        if (display) opts.expansionTargets!.push({ text: display, source: anchor.source });
-      }
-    }), displayLines);
-  if (opts.presentation) opts.presentation.shortened = capped.trimmed.some(Boolean) || capped.tightened.some(Boolean);
+  const { capped, targets, shortened } = renderCap(maxChars);
+  if (opts.expansionTargets) for (const target of targets) opts.expansionTargets.push(target);
+  if (opts.presentation) opts.presentation.shortened = shortened;
 
   const blocks: string[] = [];
   if (base) blocks.push(`${baseOpen}\n${base.summary.replace(/\n+$/, "")}\n${BASE_CLOSE}`);
@@ -1589,7 +1623,7 @@ export default function (pi: ExtensionAPI) {
     try {
       const projected = projectReorientation(projectCheckpoint(event.messages, entries), entries);
       const messages = latestVerbatimCompaction(entries) ? frameCheckpoint(projected) : projected;
-      if (hasFullProse || Object.keys(turnFidelities(entries)).length) checkContextBudget(messages, ctx, false, hasFullProse);
+      if (hasFullProse || Object.keys(turnFidelities(entries)).length) checkContextBudget(estimateContext(messages, ctx), hasFullProse);
       if (messages.length !== event.messages.length || messages.some((m, i) => m !== event.messages[i])) return { messages };
     } catch (error) {
       ctx.ui.notify(`${hasFullProse ? "Protected turn" : "Full-fidelity"} context blocked: ${errMsg(error)}`, "error");
@@ -1672,6 +1706,8 @@ export default function (pi: ExtensionAPI) {
             new Set(previousExcluded), previousFidelity, previousTextModes) === previousRetained;
         const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id))]);
         const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), entries);
+        const initialCap = { mode: capMode, budget: capBudget };
+        let pendingCap: CapSettings | undefined;
         const choices = filterChoices(entries, collectBaseAndSpans(entries).spans, excluded,
           compaction.firstKeptEntryId, selectedReads(catalog, retention), proposed,
           { maxUserPromptChars, maxAssistantProseChars, full: previousFullProse });
@@ -1695,20 +1731,13 @@ export default function (pi: ExtensionAPI) {
             const limit = capBudgetChars(capBudget, ctx.model?.contextWindow);
             if (limit === undefined) throw new Error("Cannot preview a percentage cap without the model's context window.");
             return limit; // Warn-mode previews assume applying the current cap; never open a dialog or persist policy here.
-          } : (size) => chooseCapBudget(pi, ctx, signal, "manual", size, "checkpoint update"),
+          } : (size) => chooseCapBudget(pi, ctx, signal, "manual", size, { initial: initialCap, stage: (next) => { pendingCap = next; } }),
         });
-        const activeTools = new Set(pi.getActiveTools());
-        const system: AgentMessage = { role: "system", content: ctx.getSystemPrompt(), timestamp: 0,
-          toolsAdded: pi.getAllTools().filter((tool) => activeTools.has(tool.name))
-            .map(({ name, description, parameters }) => ({ name, description, parameters })) };
         const tailTokens = messageTokens(retainedTailMessages(entries, compaction.firstKeptEntryId));
-        const measure = (summary: string, placements: TurnSlot[], modes: TurnFidelities, pruned: Set<string>, shortening?: ContextEstimate["shortening"]): ContextEstimate => {
-          const reminder: AgentMessage = { ...reorientationMessage(entries, compaction.id, pruned.size > 0,
-            revisionId ?? compaction.id, Object.keys(modes).length > 0), role: "custom", timestamp: 0 };
-          const messages = checkpointContextMessages(summary, placements, modes, entries, compaction.firstKeptEntryId);
-          return { ...estimateContext([system, ...frameCheckpoint(messages), reminder], ctx), tailTokens,
-            noticeTokens: contextNoticeTokens(messages, reminder), shortening };
-        };
+        const measure = (summary: string, placements: TurnSlot[], modes: TurnFidelities, pruned: Set<string>, shortening?: ContextEstimate["shortening"]): ContextEstimate => ({
+          ...estimateCheckpoint(pi, ctx, { entries, boundary: compaction.firstKeptEntryId, summary, slots: placements, fidelity: modes, filtered: pruned.size > 0 }, true),
+          tailTokens, shortening,
+        });
         const saved = latestFilterRevision(entries)?.data ?? { summary: compaction.summary,
           slots: (compaction.details as { slots?: TurnSlot[] }).slots };
         let baseline: Promise<ContextEstimate | undefined> | undefined;
@@ -1745,17 +1774,28 @@ export default function (pi: ExtensionAPI) {
         const expansionTargets: ExpansionTarget[] = [];
         const summary = await renderCheckpoint(excluded, fidelity, fullProse, textModes, slots, false, undefined, expansionTargets);
         if (summary === undefined) return;
-        checkCheckpointBudget(summary, slots, fidelity, entries, compaction.firstKeptEntryId, ctx, fullProse.size > 0);
-        const current = ctx.sessionManager.getBranch();
+        if (fullProse.size || Object.keys(fidelity).length) checkContextBudget(estimateCheckpoint(pi, ctx, {
+          entries, boundary: compaction.firstKeptEntryId, summary, slots, fidelity, filtered: excluded.size > 0,
+        }), fullProse.size > 0);
+        const current = ctx.sessionManager.getBranch(), leafId = entries.at(-1)?.id;
         if (ctx.sessionManager.getSessionId() !== sessionId || latestVerbatimCompaction(current)?.id !== compaction.id ||
-            latestFilterRevision(current)?.id !== revisionId || ctx.sessionManager.getLeafId() !== entries.at(-1)?.id || !ctx.isIdle() || ctx.hasPendingMessages()) {
+            latestFilterRevision(current)?.id !== revisionId || ctx.sessionManager.getLeafId() !== leafId || !ctx.isIdle() || ctx.hasPendingMessages()) {
           ctx.ui.notify("Session/checkpoint changed; filtering update cancelled.", "warning"); return;
+        }
+        const savedCap = pendingCap && persistCap(pi, initialCap, pendingCap);
+        if (savedCap) {
+          const leaf = ctx.sessionManager.getLeafEntry();
+          if (ctx.sessionManager.getSessionId() !== sessionId || leaf?.type !== "custom" || leaf.customType !== CAP_ENTRY ||
+              leaf.parentId !== leafId || leaf.data !== pendingCap || !ctx.isIdle() || ctx.hasPendingMessages()) {
+            ctx.ui.notify("Session/checkpoint changed; filtering update cancelled.", "warning"); return;
+          }
         }
         pi.appendEntry(FILTER_REVISION_ENTRY, { compactionId: compaction.id, summary, readRetention: retention, expansionTargets,
           filteredTurnIds: [...excluded], keptAsideTurnIds: [...keptAsides],
           ...(Object.keys(textModes).length ? { textModes } : {}),
           ...(fullProse.size ? { fullProseTurnIds: [...fullProse] } : {}),
           ...(Object.keys(fidelity).length ? { fidelity, slots } : {}) } satisfies FilterRevision);
+        if (savedCap && pendingCap) ctx.ui.notify(capDescription(pendingCap, ctx.model?.contextWindow), "info");
         ctx.ui.notify("Checkpoint context updated. No additional history compacted; recent messages and boundary unchanged.", "info");
       } catch (error) {
         ctx.ui.notify(`Checkpoint context update cancelled: ${errMsg(error)}`, "error");
@@ -1960,7 +2000,9 @@ export default function (pi: ExtensionAPI) {
         chooseCap: (size) => chooseCapBudget(pi, ctx, signal, reason, size),
       });
       if (summary === undefined || signal?.aborted) return { cancel: true };
-      checkCheckpointBudget(summary, slots, fidelity, branchEntries, preparation.firstKeptEntryId, ctx, fullProse.size > 0);
+      if (fullProse.size || Object.keys(fidelity).length) checkContextBudget(estimateCheckpoint(pi, ctx, {
+        entries: branchEntries, boundary: preparation.firstKeptEntryId, summary, slots, fidelity, filtered: excluded.size > 0,
+      }), fullProse.size > 0);
 
       ctx.ui?.notify?.(
         `transparent-compact: ~${preparation.tokensBefore.toLocaleString()} tokens -> verbatim checkpoint; full transcript kept in the session`,
