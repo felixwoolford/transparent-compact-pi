@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.1
+
+- Warn mode applies the checkpoint cap without confirmation. When the cap
+  shortens content, a muted notice appears below `[compaction]` or in the
+  editor's save message.
+
 ## 0.15.0
 
 - Retire model-summary compaction and remove **Compaction method** from

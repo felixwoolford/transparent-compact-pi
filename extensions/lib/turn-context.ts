@@ -184,7 +184,7 @@ export interface ContextEstimate {
   tailTokens?: number;
   noticeTokens?: NoticeTokens;
   noticeDelta?: NoticeTokens;
-  shortening?: "automatic" | "confirmation";
+  shortened?: boolean;
 }
 export type ContextEstimator = (selection: TurnSelection) => Promise<ContextEstimate>;
 export const contextReserve = (ctx: ExtensionContext) => Math.min(ctx.model?.maxTokens || 16384, 16384) + 4096;

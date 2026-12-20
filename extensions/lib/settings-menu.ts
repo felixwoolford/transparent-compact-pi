@@ -21,7 +21,7 @@ const labels: Record<PreferenceKey, string> = {
   lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
-  capMode: "Warn asks before trimming; on trims automatically; off disables the verbatim cap.",
+  capMode: "Warn reports shortening after save; on trims without a notice; off disables the verbatim cap.",
   capBudget: "Enter a percentage, characters (c), or estimated tokens (t), e.g. 25%, 80000c, 20000t. Tokens use 4 characters each.",
   maxUserPromptChars: "Characters to keep per user prompt in verbatim checkpoint prose. 0 disables this limit; prompt submission and history are unchanged.",
   maxAssistantProseChars: "Characters to keep per assistant message in verbatim checkpoint prose, excluding tool signatures. 0 disables this limit.",

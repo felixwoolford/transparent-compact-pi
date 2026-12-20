@@ -140,7 +140,6 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     if (entry.type !== "custom") continue;
     const data = object(entry.data);
     if (entry.customType === SETTINGS_ENTRY) apply(data);
-    // Also written by the cap-confirmation flow.
     else if (entry.customType === CAP_ENTRY) apply({ capMode: data.mode, capBudget: data.budget });
   }
   const values = { ...defaults, ...overrides };

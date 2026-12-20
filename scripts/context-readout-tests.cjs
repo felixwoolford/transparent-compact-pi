@@ -60,10 +60,10 @@ module.exports = async function (h) {
     assert(render().includes("~12,000") && !render().includes("~70,000"), "an old estimate cannot replace the current one");
     press("f"); await tick(); // Prose -> tools.
     assert.deepEqual(pending[3].selection.fidelity, { turn: "tools" });
-    pending[3].resolve({ ...value(110000, 100000), shortening: "confirmation" }); await tick();
+    pending[3].resolve({ ...value(110000, 100000), shortened: true }); await tick();
     const over = render();
     assert(over.includes("OVER 18,192") && over.includes("\x1b[31m"), "reserve-aware overflow is highlighted");
-    assert(over.includes("Size limit shortened this preview; saving asks for confirmation."));
+    assert(over.includes("Size limit shortened this preview."));
     press("enter");
     assert(render().includes("2/2 Review") && render().includes("~110,000"));
     press("esc"); assert(render().includes("1/2 Select") && render().includes("~110,000"));
@@ -75,7 +75,7 @@ module.exports = async function (h) {
     assert(render().includes("Estimated context: unavailable") && !render().includes("\x1b[2J"));
     press(" "); await tick();
     pending[5].resolve({ ...value(8000, -2000),
-      noticeDelta: { pruning: 137, fidelity: 34 }, shortening: "automatic" }); await tick();
+      noticeDelta: { pruning: 137, fidelity: 34 }, shortened: true }); await tick();
     assert(render().includes("~8,000"), "a failed estimate can recover on the next mode change");
     const scaffoldingLine = plain(render()).split("\n").find((line) => line.includes("scaffolding"));
     assert(scaffoldingLine?.includes("Estimated context:") && scaffoldingLine.includes("tail · +~171 scaffolding"),
@@ -204,8 +204,7 @@ module.exports = async function (h) {
   assert.equal(dialogs, 0);
   const fullHead = manager.getLeafId();
 
-  // Warn-mode previews passively assume applying the current cap, without opening
-  // chooseCapBudget or making any persistence changes. Cap-on must predict the same result.
+  // Warn and on use the same cap for preview and save.
   capEntry("warn", 5000);
   const beforeWarn = JSON.stringify(manager.getBranch());
   let cappedSize;
@@ -216,7 +215,7 @@ module.exports = async function (h) {
     await press(" ");
     assert.equal(earlyTokens(render()), proseTokens, "restoring PROSE from a saved native turn counts its inline reads again");
     cappedSize = tokenCount(render()); assert(cappedSize < baseline, "the estimate applies the prose cap rather than summing uncapped turn sizes");
-    assert(render().includes("Size limit shortened this preview; saving asks for confirmation."));
+    assert(render().includes("Size limit shortened this preview."));
     assert(!render().includes("cap warn"));
     assert.equal(dialogs, 0); assert.equal(JSON.stringify(manager.getBranch()), beforeWarn);
     await press("esc");

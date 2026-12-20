@@ -167,11 +167,14 @@ module.exports = async function (h) {
   assert.equal(first.details.span.tools.version, 2);
   const lineSize = first.details.span.lines.reduce((n, l) => n + l.length + 1, 0);
   manager.appendCustomEntry("transparent-compact:cap-compaction", { mode: "warn", budget: { unit: "chars", value: lineSize } });
-  let dialogs = 0;
-  const interactive = { ...ctx, hasUI: true, ui: { notify: () => {}, select: async () => { dialogs++; return "Apply trimming"; } } };
+  const notices = [];
+  const interactive = { ...ctx, hasUI: true, ui: { notify: (message) => notices.push(message), select: () => assert.fail("the cap must not prompt") } };
   const next = manager.appendMessage(user("Second recent tail"));
   const second = await compact(ext, interactive, [kept], next);
-  assert.equal(dialogs, 1, "warn mode still asks before presentation-only tightening");
+  const capNotices = () => notices.filter((message) => message.includes("by the size cap"));
+  assert.equal(capNotices().length, 0);
+  ext.handlers.session_compact({ compactionEntry: manager.getEntry(second.id), reason: "manual", willRetry: false }, interactive);
+  assert.equal(capNotices().length, 1, "signature tightening alone triggers a post-save notice");
   assert(second.summary.includes('tools-tightened="true"') && !second.summary.includes('trimmed="true"'));
   assert(second.summary.includes("PRESERVED_INSTRUCTION") && second.summary.includes("PRESERVED_EARLIER_PROSE"));
   assert.equal(JSON.stringify(manager.getEntry(first.id).details), canonical, "earlier compaction metadata is not rewritten");

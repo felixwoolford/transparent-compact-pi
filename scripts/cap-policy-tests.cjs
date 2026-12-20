@@ -5,8 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-module.exports = async function capPolicyTests({ factory, SessionManager, root, load, makeContext, compact, saveSession, user, capControl, updateSettings }) {
-  console.log("== Cap policy: modes, budgets, dialogs, cancellation, and branch persistence ==");
+module.exports = async function capPolicyTests({ factory, SessionManager, root, load, makeContext, compact, saveSession, user, capControl }) {
+  console.log("== Cap policy: modes, budgets, post-save notices, and branch persistence ==");
   const cwd = path.join(root, "cap-policy-project");
   fs.mkdirSync(cwd);
   const huge = "CAP_POLICY_CONTENT ".repeat(12000) + "CAP_POLICY_END";
@@ -31,11 +31,12 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
   };
   const normalise = (summary) => summary.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, "<time>");
   const latest = (f) => f.notices.at(-1).message;
-  const interactive = (f, select, input) => {
-    f.ctx.hasUI = true;
-    f.ctx.mode = "tui";
-    f.ctx.ui.select = select;
-    if (input) f.ctx.ui.input = input;
+  const capNotices = (f) => f.notices.filter((n) => n.message.includes("by the size cap"));
+  const nextTask = () => new Promise((resolve) => setImmediate(resolve));
+  const save = (f, c, reason = "manual") => {
+    const id = f.manager.appendCompaction(c.summary, c.firstKeptEntryId, c.tokensBefore, c.details, true);
+    f.ext.handlers.session_compact({ compactionEntry: f.manager.getEntry(id), reason, willRetry: false }, f.ctx);
+    return id;
   };
 
   const defaults = make();
@@ -51,7 +52,7 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
   }
   const fallback = await attempt(defaults);
   assert(fallback.compaction && !fallback.compaction.summary.includes(huge));
-  assert(defaults.notices.some((n) => n.level === "warning" && n.message.includes("no interactive UI")));
+  assert.equal(capNotices(defaults).length, 0, "preparing without an interactive UI does not report a saved checkpoint");
   await set(defaults, "on 80000c");
   const explicit = await attempt(defaults);
   assert.equal(normalise(explicit.compaction.summary), normalise(fallback.compaction.summary), "80000c preserves the original budget/scope/trimming exactly");
@@ -74,35 +75,50 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
   assert(latest(defaults).includes("24,000 estimated tokens at 4 chars/token; 96,000 chars"), "fractional percentages round down to whole tokens");
 
   const small = make("Small span");
-  interactive(small, () => assert.fail("no prompt unless content would actually be trimmed"));
-  assert((await attempt(small)).compaction.summary.includes("Small span"));
+  const { compaction: smallCheckpoint } = await attempt(small);
+  assert(smallCheckpoint.summary.includes("Small span"));
+  save(small, smallCheckpoint);
+  assert.equal(capNotices(small).length, 0, "no notice if the cap does not shorten anything");
 
-  for (const reason of ["manual", "threshold", "overflow"]) {
-    const f = make();
-    const signal = new AbortController().signal;
-    let dialogs = 0;
-    interactive(f, async (title, choices, opts) => {
-      dialogs++;
-      assert.equal(opts.signal, signal);
-      assert(title.includes("would trim content"));
-      if (reason === "overflow") assert(title.includes("Overflow recovery"));
-      assert.deepEqual(choices, ["Apply trimming", "Disable cap for this session", "Change budget", "Cancel compaction"]);
-      return "Apply trimming";
-    });
-    const result = await attempt(f, reason, signal);
-    assert.equal(dialogs, 1);
-    assert(result.compaction && !result.compaction.summary.includes(huge));
-    assert(result.compaction.details.span.lines[0].includes(huge), "trimming never destroys stored span contents");
-    f.notices.length = 0;
-    await set(f, "on");
-    interactive(f, () => assert.fail("on mode never prompts"));
-    assert((await attempt(f, reason)).compaction);
-    assert(!f.notices.some((n) => n.message.includes("would trim content")), "on is silent about cap trimming");
+  for (const [reason, view, nextEvent] of [["manual", "json"], ["manual", "tui"],
+    ["threshold", "tui", "agent_settled"], ["overflow", "tui", "agent_start"], ["overflow", "rpc"]]) {
+    for (const mode of ["warn", "on"]) {
+      const f = make();
+      if (mode === "on") await set(f, "on");
+      let redrawn = false;
+      f.ctx.mode = view;
+      f.ctx.hasUI = view !== "json";
+      f.ctx.isIdle = () => redrawn && nextEvent !== "agent_start";
+      f.ctx.ui.select = f.ctx.ui.input = () => assert.fail("the cap must not prompt");
+      f.ctx.ui.setStatus = () => assert.fail("the cap must not set a footer status");
+      const { compaction } = await attempt(f, reason);
+      assert(compaction && !compaction.summary.includes(huge));
+      assert(compaction.details.span.lines[0].includes(huge), "trimming never destroys stored span contents");
+      assert.equal(capNotices(f).length, 0, "no notice before commit");
+      const id = save(f, compaction, reason);
+      if (view === "tui") {
+        if (nextEvent) await nextTask();
+        assert.equal(capNotices(f).length, 0, "no notice before the banner is drawn");
+        redrawn = true;
+        if (nextEvent) f.ext.handlers[nextEvent]({}, f.ctx);
+        await nextTask();
+      }
+      assert.deepEqual(capNotices(f).map((n) => n.level), mode === "on" ? [] : [view === "tui" ? "info" : "warning"]);
+      assert.equal(f.manager.getLeafId(), id, "the notice does not add a session entry");
+    }
   }
 
+  const moved = make();
+  moved.ctx.mode = "tui";
+  moved.ctx.isIdle = () => true;
+  save(moved, (await attempt(moved)).compaction);
+  moved.manager.branch(moved.kept);
+  moved.ext.handlers.session_tree({}, moved.ctx);
+  await nextTask();
+  assert.equal(capNotices(moved).length, 0, "a delayed notice must not appear on another branch");
+
   const bypass = make();
-  let bypassDialogs = 0;
-  interactive(bypass, async () => { bypassDialogs++; return "Disable cap for this session"; });
+  await set(bypass, "off");
   const first = await compact(bypass.ext, bypass.ctx, [bypass.u], bypass.kept);
   assert(first.summary.includes(huge));
   await set(bypass, "");
@@ -110,7 +126,6 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
   const nextTail = bypass.manager.appendMessage(user("Next tail"));
   const second = await compact(bypass.ext, bypass.ctx, [bypass.kept], nextTail, "threshold");
   assert(second.summary.includes(huge), "the next compaction does not recap a bypassed span");
-  assert.equal(bypassDialogs, 1, "bypass turns the cap off persistently");
   const saved = path.join(root, "cap-policy-session.jsonl");
   saveSession(bypass.manager, saved);
   for (const manager of [SessionManager.open(saved), SessionManager.forkFrom(saved, cwd, path.join(root, "cap-policy-forks"))]) {
@@ -130,58 +145,12 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
   await set(bypass, "warn");
   assert(latest(bypass).includes("cap: warn; budget 80000c"), "mode-only input preserves budget");
 
-  const changed = make();
-  let inputCalls = 0, changeDialogs = 0;
-  interactive(changed, async () => { changeDialogs++; return "Change budget"; }, async (_title, placeholder, opts) => {
-    assert.equal(placeholder, "80000c");
-    assert(opts.signal);
-    return ++inputCalls === 1 ? "wrong" : "400000c";
-  });
-  assert((await attempt(changed)).compaction.summary.includes(huge));
-  assert.equal(changeDialogs, 1);
-  assert.equal(inputCalls, 2, "invalid prompt budget is retried without silently applying the old cap");
-  await set(changed, "");
-  assert(latest(changed).includes("cap: warn; budget 400000c"));
-  interactive(changed, () => assert.fail("raised budget persists without another prompt"));
-  assert((await attempt(changed)).compaction.summary.includes(huge));
+  const aborted = make();
+  const leaf = aborted.manager.getLeafId();
+  assert.deepEqual(await attempt(aborted, "manual", AbortSignal.abort()), { cancel: true });
+  assert.equal(aborted.manager.getLeafId(), leaf);
+  assert.equal(capNotices(aborted).length, 0);
 
-  const lowered = make();
-  const choices = ["Change budget", "Apply trimming"];
-  interactive(lowered, async () => choices.shift(), async () => "3000c");
-  assert(!(await attempt(lowered)).compaction.summary.includes(huge));
-  assert.equal(choices.length, 0, "changed budget is rechecked before any trimming");
-
-  for (const selection of ["Cancel compaction", undefined]) {
-    const f = make();
-    const leaf = f.manager.getLeafId();
-    interactive(f, async () => selection);
-    assert.deepEqual(await attempt(f), { cancel: true });
-    assert.equal(f.manager.getLeafId(), leaf, "cancel/Esc neither compacts nor persists a cap choice");
-  }
-  const cancelInput = make();
-  interactive(cancelInput, async () => "Change budget", async () => undefined);
-  const cancelLeaf = cancelInput.manager.getLeafId();
-  assert.deepEqual(await attempt(cancelInput), { cancel: true });
-  assert.equal(cancelInput.manager.getLeafId(), cancelLeaf);
-  for (const stage of ["select", "input"]) {
-    const aborted = make();
-    const controller = new AbortController();
-    interactive(aborted, async () => {
-      if (stage === "select") controller.abort();
-      return stage === "select" ? "Disable cap for this session" : "Change budget";
-    }, async () => { controller.abort(); return "400000c"; });
-    const leaf = aborted.manager.getLeafId();
-    assert.deepEqual(await attempt(aborted, "manual", controller.signal), { cancel: true });
-    assert.equal(aborted.manager.getLeafId(), leaf, "abort does not persist the unfinished dialog choice");
-  }
-  const brokenUI = make();
-  interactive(brokenUI, async () => { throw new Error("dialog failed"); });
-  assert.deepEqual(await attempt(brokenUI), { cancel: true }, "UI failure never falls through to summary compaction");
-
-  const rpc = make();
-  interactive(rpc, async () => "Apply trimming");
-  rpc.ctx.mode = "rpc";
-  assert((await attempt(rpc)).compaction, "supported RPC dialogs work without a custom TUI");
   const unknown = make();
   unknown.manager.appendCustomEntry("transparent-compact:compaction-method", { method: "summary" });
   unknown.ctx.model = undefined;
@@ -193,11 +162,12 @@ module.exports = async function capPolicyTests({ factory, SessionManager, root, 
 
   const protectedBase = make("Small new span");
   protectedBase.manager.appendCompaction("OPAQUE_BASE_".repeat(9000), protectedBase.kept, 1000);
-  interactive(protectedBase, () => assert.fail("base-only overflow without line trimming needs no trim prompt"));
   await set(protectedBase, "warn 80000c");
   const baseResult = await attempt(protectedBase);
   assert(baseResult.compaction.summary.includes("OPAQUE_BASE_".repeat(9000)), "opaque bases remain uncapped");
+  save(protectedBase, baseResult.compaction);
   assert(protectedBase.notices.some((n) => n.message.includes("base block alone")));
+  assert.equal(capNotices(protectedBase).length, 0, "overshoot alone is not shortening");
 
   const fresh = make("Fresh session");
   await set(fresh, "");
@@ -214,14 +184,9 @@ module.exports.defaultBudgetTests = async function ({ factory, SessionManager, r
   const kept = manager.appendMessage(user("Retained tail"));
   const ext = load(factory, { current: manager });
   const notices = [];
-  let prompts = 0;
   const ctx = { ...makeContext(manager, root), hasUI: true, mode: "tui", model: { contextWindow: 192000 }, ui: {
     notify: (message, level) => notices.push({ message, level }),
-    select: async (title) => {
-      prompts++;
-      assert(title.includes("budget 25% (192,000 chars)"));
-      return "Apply trimming";
-    },
+    select: () => assert.fail("the default cap must not prompt"),
   } };
   const command = capControl(ext);
   const leaf = manager.getLeafId();
@@ -232,10 +197,9 @@ module.exports.defaultBudgetTests = async function ({ factory, SessionManager, r
     signal: new AbortController().signal, preparation: { messagesToSummarize: [manager.getEntry(u).message],
       turnPrefixMessages: [], firstKeptEntryId: kept, tokensBefore: 123456 } }, ctx);
   assert(!(await attempt()).compaction.summary.includes(content));
-  assert.equal(prompts, 1);
   ctx.model.contextWindow = 384000;
-  assert((await attempt()).compaction.summary.includes(content));
-  assert.equal(prompts, 1, "model switch grows the percentage budget without modifying session state");
+  assert((await attempt()).compaction.summary.includes(content), "the cap follows the active model window");
+  assert.equal(manager.getLeafId(), leaf, "preparing a checkpoint does not modify session state");
   ctx.model = undefined;
   assert.deepEqual(await attempt(), { cancel: true });
   await command.handler("on 80000c", ctx);

@@ -36,7 +36,7 @@ pi install /absolute/path/to/transparent-compact
 
 ## Use
 
-Once loaded, the extension uses verbatim mechanical compaction by default, with Pi's automatic threshold compaction triggering, or manually by entering:
+Once loaded, the extension uses verbatim mechanical compaction when Pi compacts automatically. To compact manually, enter:
 
 ```text
 /compact
@@ -123,7 +123,7 @@ Use one literal path per line, relative to the instruction file. Plain paths def
 
 ## Settings menu and configuration
 
-Optionally, open `/compact-settings` while the agent is idle to configure compaction, checkpoint size limits, lookup models and recovery.
+Open `/compact-settings` while the agent is idle to adjust checkpoint size limits, lookup models and recovery.
 
 Use **↑/↓** to navigate and **Space** or **e** to edit. Press **d** to restore a setting's built-in default. A `*` marks pending edits.
 
@@ -135,27 +135,17 @@ Press **Enter** to review, then choose where to apply your changes:
 
 Press **Enter** again to confirm, or **Esc** to go back or cancel. Session choices survive compaction and resume.
 
-### Compaction method
-
-**Verbatim** is the default and enables transparent-compact's compaction and context pruning.
-
-**Summary** uses Pi's original model-generated compaction instead, effectively disabling transparent-compact's compaction and pruning features. Use this if you just want to use model summary with the `context_lookup` tool. Note that the agent may use the tool less effectively in this mode.
-
 ### Checkpoint size cap
 
-By default, the extension warns before trimming a checkpoint that exceeds an estimated **25% of the model's context window**.
+The default checkpoint cap is an estimated **25% of the model's context window**. Choose a mode in `/compact-settings`:
 
-Choose a cap mode:
-
-- **warn:** ask before trimming.
-- **on:** trim without prompting.
+- **warn** (default): apply the cap and report any shortening after saving the checkpoint.
+- **on:** apply the cap silently.
 - **off:** disable cap-based trimming.
 
-And enter a budget such as `25%`, `20000t` for estimated tokens, or `80000c` for characters.
+Enter a budget such as `25%`, `20000t` for estimated tokens, or `80000c` for characters.
 
 Trimming progressively reduces tool stubs before truncating assistant prose and, finally, user prose. Some content, including retained reads, is not trimmed. The cap applies only to verbatim checkpoints, not the whole model context; disabling it can leave too much context for the model.
-
-For unattended use, choose **on**. Without an interactive UI, **warn** emits a warning and applies the cap.
 
 ### Lookup and recovery
 
@@ -182,7 +172,6 @@ If you save globally or locally the settings save to Pi's `~/.pi/agent/settings.
 
 | Key | Default | Values or purpose |
 | --- | --- | --- |
-| `compactionMethod` | `"verbatim"` | `"verbatim"` or `"summary"` |
 | `capMode` | `"warn"` | `"warn"`, `"on"` or `"off"` |
 | `maxSummaryPercent` | `25` | Cap as a percentage of the model's context window |
 | `maxSummaryChars` | Unset | Fixed character cap; takes precedence over the percentage |

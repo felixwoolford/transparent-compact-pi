@@ -1,6 +1,6 @@
 # transparent-compact-pi design
 
-Maintenance reference for `0.15.0`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
+Maintenance reference for `0.15.1`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md). Verify design claims against the code and behavior tests.
 
@@ -34,7 +34,7 @@ following tests are in the source checkout, not the published package.
 | [Signatures and parser](#tool-signatures-and-locations) | [`tool-stubs/`](../extensions/lib/tool-stubs), `pairedToolResults`, `bashOutputLabel` | `scripts/tool-renderer-tests.mjs`, `scripts/shell-parser-tests.mjs`, `scripts/live-tool-stub-tests.cjs` |
 | [Turn modes and revisions](#user-controlled-turn-filtering) | `filterTurns`, `latestFilterRevision`, [`turn-filter.ts`](../extensions/lib/turn-filter.ts), [`turn-context.ts`](../extensions/lib/turn-context.ts) | `scripts/turn-filter-tests.cjs`, `scripts/turn-fidelity-tests.cjs`, `scripts/export-checkpoint-tests.cjs` |
 | [Read selection and placement](#explicit-read-retention) | [`read-retention.ts`](../extensions/lib/read-retention.ts), `buildMechanicalSummary` | `scripts/read-retention-tests.cjs`, `scripts/file-evidence-tests.cjs` |
-| [Cap and estimates](#how-cap-trimming-works) | `chooseCapBudget`, [`checkpoint-cap.ts`](../extensions/lib/checkpoint-cap.ts), `estimateCheckpoint`, `checkContextBudget` | `scripts/progressive-cap-tests.cjs`, `scripts/cap-policy-tests.cjs`, `scripts/checkpoint-save-tests.cjs`, `scripts/context-readout-tests.cjs` |
+| [Cap and estimates](#how-cap-trimming-works) | `resolveCapLimit`, [`checkpoint-cap.ts`](../extensions/lib/checkpoint-cap.ts), `estimateCheckpoint`, `checkContextBudget` | `scripts/progressive-cap-tests.cjs`, `scripts/cap-policy-tests.cjs`, `scripts/checkpoint-save-tests.cjs`, `scripts/context-readout-tests.cjs` |
 | [Request and reminder](#instruction-envelope-and-persistent-re-orientation) | `context_with_system`, `projectCheckpoint`, `projectReorientation`, `frameCheckpoint` | `scripts/reorientation-tests.cjs`, `scripts/turn-fidelity-tests.cjs` |
 | [Recovery](#session-backed-lookup) | `sessionEntries`, `branchToTranscript`, [`context-expansion.ts`](../extensions/lib/context-expansion.ts), `runLookupSubagent`, [`main-agent-lookup.ts`](../extensions/lib/main-agent-lookup.ts) | `scripts/context-expansion-tests.cjs`, `scripts/runtime-lookup-tests.cjs`, `scripts/lookup-budget-tests.cjs`, `scripts/lookup-paging-tests.cjs`, `scripts/main-agent-lookup-tests.cjs` |
 | [Settings](#commands-and-settings) | [`config.ts`](../extensions/lib/config.ts), [`settings-menu.ts`](../extensions/lib/settings-menu.ts) | `scripts/config-tests.cjs`, `scripts/settings-menu-tests.cjs` |
@@ -304,20 +304,18 @@ mean aggregate omissions or user shortening. Both can occur. Opaque bases, nativ
 FULL PROSE, retained reads and prune markers can force overshoot. Larger limits on a later rebuild
 can restore capped content without reading files or recovering history.
 
-In `warn`, `chooseCapBudget` asks only if the candidate rendering would shorten or omit content.
-That decision includes the dictionary and the row-budget floor. Without an interactive selector,
-it warns and applies the reductions. Ordinary compaction persists cap-setting choices as they
-are made; standalone editors stage them until the revision passes its budget and branch checks.
-Cancelling an edit discards its staged cap change.
+`warn` and `on` apply the same cap. Only `warn` reports aggregate-cap shortening. In the TUI,
+`session_compact` queues a muted line below `[compaction]` for delivery after Pi redraws the
+transcript. Editor saves include the notice in the save message. The notice is not part of the
+checkpoint. Set the policy in `/compact-settings`.
 
 ### Live context size preview
 
 Per-turn readouts count selected compacted rows before limits or estimate the native messages.
 PRUNED dims the restoration estimate, not the cost of its marker. The whole-context readout uses
 the actual tail, framed checkpoint, native turns, current system/tool schemas and one current
-reminder. Changes go through the same renderer with passive cap resolution (warn assumes trim).
-If modes and retention are unchanged, the preview uses the saved text and placements. Estimation
-has no dialogs, persistence or model calls.
+reminder. Pending edits use the save renderer; unchanged selections use the saved text and
+placements. Estimation is local and read-only.
 
 Input, net delta and reserve-aware headroom are Pi estimates, not provider counts. Changes to
 pruning/fidelity guidance can show as `scaffolding`, measured by removing generated notices in a
@@ -335,7 +333,7 @@ window blocks the check.
 
 | Phase | Inputs to the check |
 |---|---|
-| Preview and save (`estimateCheckpoint`) | Framed, expanded checkpoint and projected tail, with the current system prompt, active tool schemas and expected reminder. Save re-estimates the rendering with the accepted cap choice. |
+| Preview and save (`estimateCheckpoint`) | Framed, expanded checkpoint and projected tail, with the current system prompt, active tool schemas and expected reminder. Save re-estimates the final rendering before appending. |
 | Request (`context_with_system`) | Actual projected and framed messages after system/tool restoration, including any reminder delivered. On projection or budget failure the hook notifies, explicitly calls `ctx.abort()` and throws. |
 
 An over-budget protected selection is rejected before saving. The request check still guards
@@ -515,7 +513,7 @@ chosen file, so treat exports as sensitive historical data, not sanitized transc
 | `session_before_compact` outcome | Effect |
 |---|---|
 | `{ compaction }` | Pi can append the mechanical result at its chosen boundary. |
-| `{ cancel: true }` | Stop without saving a checkpoint: missing or empty preparation, abort, cancelled cap decision or build failure. |
+| `{ cancel: true }` | Stop without saving a checkpoint: missing or empty preparation, abort or build failure. |
 
 A failed build reports an error and explicitly cancels even if notification fails. Returning no
 override or letting an exception escape can hand control to Pi's default summarizer. The

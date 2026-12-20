@@ -161,10 +161,6 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   }
   ctx.ui.custom = async () => { throw new Error("UI failed"); };
   await ext.commands["filter-turns"].handler("", ctx); assert.equal(JSON.stringify(manager.getBranch()), untouched);
-  manager.appendCustomEntry("transparent-compact:cap-compaction", { mode: "warn", budget: { unit: "chars", value: 500 } });
-  ctx.ui.select = async (_title, choices) => { assert(choices.includes("Cancel checkpoint update")); return "Cancel checkpoint update"; };
-  const beforeCapCancel = JSON.stringify(manager.getBranch());
-  await edit([" ", "enter", "enter"]); assert.equal(JSON.stringify(manager.getBranch()), beforeCapCancel);
   manager.branch(filteredHead);
   await edit([" ", "enter", (screen) => assert(screen.includes("Restore: turn")), "enter"]);
   const restoredHead = manager.getLeafId();
@@ -503,16 +499,35 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     assert.deepEqual(afterNormal.details.filteredTurnIds, [asideId]);
     assert.deepEqual(afterNormal.details.keptAsideTurnIds, [runtimeAsideId]);
 
-    // Cancellation in phase one does not open phase two, even with a checkpoint.
     session.setAutoCompactionEnabled(false);
     runtimeManager.appendCustomEntry("transparent-compact:cap-compaction", { mode: "warn", budget: { unit: "chars", value: 500 } });
     runtimeManager.appendMessage(user("NEW_CAP_HISTORY"));
     for (let i = 0; i < 24; i++) runtimeManager.appendMessage(assistant([text("New cap history. ".repeat(400))]));
     runtimeManager.appendMessage(user("NEW_CAP_TAIL"));
-    const beforeCancel = runtimeManager.getLeafId();
-    runtimeUi.custom = noPicker;
-    runtimeUi.select = async (_title, choices) => { assert(choices.includes("Cancel compaction")); return "Cancel compaction"; };
-    await session.prompt("/compact-filtered"); assert.equal(runtimeManager.getLeafId(), beforeCancel);
-    assert.equal(unexpectedPickerCalls, 0, "automatic compaction and cancelled manual compaction never open controls");
+    const transcript = [], beforeCapped = requests.length;
+    const captureBanner = session.subscribe((event) => {
+      if (event.type === "compaction_end" && event.result) transcript.push(["banner", runtimeManager.getLeafId()]);
+    });
+    runtimeUi.select = () => assert.fail("the cap must not open a dialog");
+    runtimeUi.setStatus = () => assert.fail("the cap must not set a footer status");
+    runtimeUi.notify = (message, level) => {
+      if (message.includes("by the size cap")) transcript.push([level, runtimeManager.getLeafId()]);
+    };
+    runtimeUi.custom = async (factory) => {
+      const capped = runtimeManager.getLeafEntry();
+      assert.equal(capped.type, "compaction");
+      assert(capped.summary.includes('trimmed="true"'));
+      assert.deepEqual(transcript, [["banner", capped.id], ["info", capped.id]], "one chat notice after redraw and before the picker");
+      return interact(["esc"])(factory);
+    };
+    await session.bindExtensions({ mode: "tui", uiContext: runtimeUi });
+    try {
+      await session.prompt("/compact-filtered");
+      await new Promise((resolve) => setImmediate(resolve));
+      const cappedId = runtimeManager.getLeafId();
+      assert.deepEqual(transcript, [["banner", cappedId], ["info", cappedId]]);
+      assert.equal(requests.length, beforeCapped);
+    } finally { captureBanner(); }
+    assert.equal(unexpectedPickerCalls, 0, "automatic compaction never opens controls");
   } finally { session.dispose(); }
 };

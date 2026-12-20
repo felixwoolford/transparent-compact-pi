@@ -168,7 +168,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
     const sizeReadout = (width: number): { lines: string[]; color: "accent" | "warning" | "error" | "muted" } => {
       if (estimating && !estimated) return { lines: ["Estimated context: calculating tokens…", "Includes checkpoint, native turns, tail and system/tools."], color: "muted" };
       if (!estimated) return { lines: ["Estimated context: unavailable", estimateError], color: "warning" };
-      const { tokens, contextWindow, reserve, headroom, delta, tailTokens, noticeDelta, shortening } = estimated;
+      const { tokens, contextWindow, reserve, headroom, delta, tailTokens, noticeDelta, shortened } = estimated;
       const overhead = noticeDelta ? noticeDelta.pruning + noticeDelta.fidelity : 0;
       const scaffolding = (format: (n: number) => string) => overhead
         ? ` · ${overhead < 0 ? "−" : "+"}~${format(Math.abs(overhead))} scaffolding` : "";
@@ -184,9 +184,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
       const change = delta === undefined ? "Net Δ unknown" : `Net Δ ${signed(delta)}`;
       const room = headroom === undefined ? "window unknown" : headroom < 0 ? `OVER ${number(-headroom)}` : `free ${number(headroom)}`;
       const lines = [total, `${change} · ${room} · ${short ? "rsv" : "reserve"} ${number(reserve)}`];
-      if (shortening) lines.push(shortening === "confirmation"
-        ? "Size limit shortened this preview; saving asks for confirmation."
-        : "Size limit shortened this preview.");
+      if (shortened) lines.push("Size limit shortened this preview.");
       return { lines, color: headroom !== undefined && headroom < 0 ? "error" : "accent" };
     };
     const expanded = new Set<string>();

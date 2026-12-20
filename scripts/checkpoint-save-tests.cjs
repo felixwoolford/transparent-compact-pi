@@ -9,15 +9,23 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
   const { FILTER_REVISION_ENTRY } = await lib("turn-filter");
   const { READ_RETENTION_ENTRY } = await lib("read-retention");
   const { contextReserve, messageTokens } = await lib("turn-context");
-  const enter = "\r", down = "\x1b[B";
-  const kb = { matches: (value, action) => value === ({ confirm: enter, down })[action.split(".").at(-1)] };
+  const enter = "\r", down = "\x1b[B", cancel = "\x1b";
+  const kb = { matches: (value, action) => value === ({ confirm: enter, down, cancel })[action.split(".").at(-1)] };
   const theme = { fg: (_color, s) => s, bg: (_color, s) => s, bold: (s) => s };
 
   function fixture(name) {
     const cwd = path.join(root, name), manager = SessionManager.inMemory(cwd), ext = load(factory, { current: manager });
-    const notices = [], ctx = { ...makeContext(manager, cwd), model: { contextWindow: 100000, maxTokens: 4096 },
+    const notices = [], capNotices = [];
+    const noDialog = () => assert.fail("the cap must not open a dialog");
+    const ctx = { ...makeContext(manager, cwd), model: { contextWindow: 100000, maxTokens: 4096 },
       getSystemPrompt: () => "Test system prompt", mode: "tui", hasUI: true, isIdle: () => true, hasPendingMessages: () => false,
-      abort: () => assert.fail("A fitting projection must not abort"), ui: { notify: (message) => notices.push(message) } };
+      abort: () => assert.fail("A fitting projection must not abort"), ui: { select: noDialog, input: noDialog, notify: (message, level) => {
+        notices.push(message);
+        if (message.includes("by the size cap")) {
+          assert.equal(level, "info");
+          capNotices.push(manager.getLeafId());
+        }
+      } } };
     const cap = (mode, value = 500) => manager.appendCustomEntry(CAP_ENTRY, { mode, budget: { unit: "chars", value } });
     cap("off");
     const add = (body) => manager.appendMessage(user(body));
@@ -25,28 +33,28 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
       manager.appendMessage(assistant([toolCall("read", { path: file }, "read")], "toolUse")),
       manager.appendMessage({ role: "toolResult", toolName: "read", toolCallId: "read", isError: false, content: [text(body)], timestamp: 0 }),
     ];
-    async function edit(command, keys, choices = [], input = () => "90000c") {
-      const length = manager.getBranch().length, dialogs = [];
+    async function edit(command, keys, { confirm = true, beforeConfirm } = {}) {
+      const length = manager.getBranch().length, initialNotices = capNotices.length;
       let screen;
-      ctx.ui.select = async (_message, options) => { dialogs.push(options); return choices[dialogs.length - 1]; };
-      ctx.ui.input = async () => input();
       ctx.ui.custom = async (build) => {
-        let response;
-        const picker = build({ terminal: { rows: 26 }, requestRender() {} }, theme, kb, (value) => { response = value; });
+        let response, done = false;
+        const picker = build({ terminal: { rows: 26 }, requestRender() {} }, theme, kb, (value) => { response = value; done = true; });
         try {
           for (const key of [...keys, enter]) picker.handleInput(key);
           await new Promise((resolve) => setImmediate(resolve));
           screen = picker.render(132).join("\n");
-          picker.handleInput(enter);
-          assert(response, "the editor returned a draft");
+          assert.equal(capNotices.length, initialNotices, "preview must not report a save");
+          beforeConfirm?.();
+          if (confirm) picker.handleInput(enter);
+          else { picker.handleInput(cancel); picker.handleInput(cancel); }
+          assert(done, "the editor closed");
           return response;
         } finally { picker.dispose(); }
       };
       await ext.commands[command].handler("", ctx);
-      assert.equal(dialogs.length, choices.length, notices.at(-1));
-      dialogs.forEach((options, i) => assert(options.includes(choices[i])));
       const added = manager.getBranch().slice(length);
-      return { added, revision: added.find((entry) => entry.customType === FILTER_REVISION_ENTRY)?.data, screen };
+      return { added, revision: added.find((entry) => entry.customType === FILTER_REVISION_ENTRY)?.data,
+        warnedAt: capNotices.slice(initialNotices), screen };
     }
     async function compact(ids, tail) {
       const { compaction: c } = await ext.handlers.session_before_compact({ branchEntries: manager.getBranch(), reason: "manual",
@@ -54,36 +62,36 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
           turnPrefixMessages: [], firstKeptEntryId: tail, tokensBefore: 10000 } }, ctx);
       assert(c, notices.at(-1));
       const id = manager.appendCompaction(c.summary, tail, c.tokensBefore, c.details, true);
+      ext.handlers.session_compact({ compactionEntry: manager.getEntry(id), reason: "manual", willRetry: false }, ctx);
+      await new Promise((resolve) => setImmediate(resolve));
       return { ...c, id };
     }
-    return { manager, ctx, ext, notices, add, read, cap, edit, compact };
+    return { manager, ctx, ext, notices, capNotices, add, read, cap, edit, compact };
   }
 
-  console.log("== Checkpoint saves: cap choices, cancellation, concurrent appends and dictionary cost ==");
+  console.log("== Checkpoint saves: nonblocking cap notices, cancellation, concurrent appends and dictionary cost ==");
   const editors = fixture("editor-cap"), owner = editors.add("Read a file");
   const readOutput = "RETAINED_READ_CONTENT".repeat(90), other = "OTHER_TURN".repeat(140);
   const ids = [owner, ...editors.read("spec.md", readOutput), editors.add(other)];
   await editors.compact(ids, editors.add("Tail"));
   const warnHead = editors.cap("warn");
   for (const [command, keys] of [["filter-turns", [" ", " "]], ["retain-reads", [" "]]]) {
-    for (const [choice, mode, budget] of [["Disable cap for this session", "off", 500], ["Change budget", "warn", 90000]]) {
-      editors.manager.branch(warnHead);
-      const { added, revision } = await editors.edit(command, keys, [choice]);
-      assert.deepEqual(added.map((entry) => entry.customType), [CAP_ENTRY, FILTER_REVISION_ENTRY], editors.notices.at(-1));
-      assert.deepEqual(added[0].data, { mode, budget: { unit: "chars", value: budget } });
-      assert(revision.summary.includes(other), "use the accepted budget, not the warned render");
-      if (command === "filter-turns") assert.deepEqual(revision.filteredTurnIds, [owner]);
-      else assert(revision.summary.includes(readOutput));
-    }
     editors.manager.branch(warnHead);
-    const cancelled = await editors.edit(command, keys, ["Change budget", "Cancel checkpoint update"], () => "300c");
-    assert.deepEqual(cancelled.added, [], "cancelling the editor discards the staged cap too");
+    const { added, revision, warnedAt } = await editors.edit(command, keys);
+    assert.deepEqual(added.map((entry) => entry.customType), [FILTER_REVISION_ENTRY], editors.notices.at(-1));
+    assert.deepEqual(warnedAt, [added[0].id], "one notice after the revision is appended");
+    assert(!revision.summary.includes(other));
+    if (command === "filter-turns") assert.deepEqual(revision.filteredTurnIds, [owner]);
+    else assert(revision.summary.includes(readOutput));
+
+    editors.manager.branch(warnHead);
+    const cancelled = await editors.edit(command, keys, { confirm: false });
+    assert.deepEqual(cancelled.added, []);
+    assert.deepEqual(cancelled.warnedAt, []);
     let concurrent;
-    const raced = await editors.edit(command, keys, ["Change budget"], () => {
-      concurrent = editors.cap("on", 30000);
-      return "90000c";
-    });
-    assert.deepEqual(raced.added.map(({ id }) => id), [concurrent], "a competing cap write is not part of the draft");
+    const raced = await editors.edit(command, keys, { beforeConfirm: () => { concurrent = editors.cap("on", 30000); } });
+    assert.deepEqual(raced.added.map(({ id }) => id), [concurrent], "a competing cap write invalidates the draft");
+    assert.deepEqual(raced.warnedAt, []);
     assert.match(editors.notices.at(-1), /Session\/checkpoint changed/);
   }
 
@@ -94,16 +102,15 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
   const dictionary = saved.summary.match(/<locations [\s\S]+?<\/locations>/)[0];
   assert(rows < 500 && rows + dictionary.length + 2 > 500, "only the location table pushes the rows over the minimum budget");
   floor.cap("warn");
-  const confirmed = await floor.edit("filter-turns", [down, " "], ["Apply trimming"]);
-  assert.match(confirmed.screen, /saving asks for confirmation/);
+  const confirmed = await floor.edit("filter-turns", [down, " "]);
+  assert.match(confirmed.screen, /Size limit shortened this preview/);
   assert(!confirmed.revision.summary.includes("read @1"));
+  assert.deepEqual(confirmed.warnedAt, [confirmed.added[0].id]);
   floor.manager.branch(floorTail);
   floor.cap("warn");
-  let dialogs = 0;
-  floor.ctx.ui.select = async () => { dialogs++; return "Apply trimming"; };
   const compacted = await floor.compact(floorIds, floorTail);
-  assert.equal(dialogs, 1);
   assert(!compacted.summary.includes("read @1"));
+  assert.deepEqual(floor.capNotices, [confirmed.added[0].id, compacted.id]);
 
   const protectedRead = fixture("protected-cap"), file = "pin.md";
   protectedRead.manager.appendCustomEntry(READ_RETENTION_ENTRY, { defaults: {}, overrides: { [path.join(protectedRead.ctx.cwd, file)]: "first" } });
@@ -111,7 +118,8 @@ module.exports = async function ({ jiti, factory, load, SessionManager, root, ma
   await protectedRead.compact(protectedIds, protectedRead.add("Tail"));
   protectedRead.cap("warn");
   const pinned = await protectedRead.edit("filter-turns", [" ", " "]);
-  assert(pinned.revision.summary.includes(readOutput), "protected-only excess needs no trim confirmation");
+  assert(pinned.revision.summary.includes(readOutput));
+  assert.deepEqual(pinned.warnedAt, [], "protected-only excess does not shorten the checkpoint");
   assert(!pinned.revision.summary.includes('trimmed="true"'));
 
   console.log("== Protected checkpoint saves: preview, save and request use the same context costs ==");
