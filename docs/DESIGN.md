@@ -1,6 +1,6 @@
 # transparent-compact-pi design
 
-Maintenance reference for `0.14.4`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
+Maintenance reference for `0.15.0`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md). Verify design claims against the code and behavior tests.
 
@@ -34,7 +34,7 @@ following tests are in the source checkout, not the published package.
 | [Signatures and parser](#tool-signatures-and-locations) | [`tool-stubs/`](../extensions/lib/tool-stubs), `pairedToolResults`, `bashOutputLabel` | `scripts/tool-renderer-tests.mjs`, `scripts/shell-parser-tests.mjs`, `scripts/live-tool-stub-tests.cjs` |
 | [Turn modes and revisions](#user-controlled-turn-filtering) | `filterTurns`, `latestFilterRevision`, [`turn-filter.ts`](../extensions/lib/turn-filter.ts), [`turn-context.ts`](../extensions/lib/turn-context.ts) | `scripts/turn-filter-tests.cjs`, `scripts/turn-fidelity-tests.cjs`, `scripts/export-checkpoint-tests.cjs` |
 | [Read selection and placement](#explicit-read-retention) | [`read-retention.ts`](../extensions/lib/read-retention.ts), `buildMechanicalSummary` | `scripts/read-retention-tests.cjs`, `scripts/file-evidence-tests.cjs` |
-| [Cap and estimates](#how-cap-trimming-works) | `chooseCapBudget`, [`checkpoint-cap.ts`](../extensions/lib/checkpoint-cap.ts), `checkCheckpointBudget`, `checkContextBudget` | `scripts/progressive-cap-tests.cjs`, `scripts/cap-policy-tests.cjs`, `scripts/context-readout-tests.cjs` |
+| [Cap and estimates](#how-cap-trimming-works) | `chooseCapBudget`, [`checkpoint-cap.ts`](../extensions/lib/checkpoint-cap.ts), `estimateCheckpoint`, `checkContextBudget` | `scripts/progressive-cap-tests.cjs`, `scripts/cap-policy-tests.cjs`, `scripts/checkpoint-save-tests.cjs`, `scripts/context-readout-tests.cjs` |
 | [Request and reminder](#instruction-envelope-and-persistent-re-orientation) | `context_with_system`, `projectCheckpoint`, `projectReorientation`, `frameCheckpoint` | `scripts/reorientation-tests.cjs`, `scripts/turn-fidelity-tests.cjs` |
 | [Recovery](#session-backed-lookup) | `sessionEntries`, `branchToTranscript`, [`context-expansion.ts`](../extensions/lib/context-expansion.ts), `runLookupSubagent`, [`main-agent-lookup.ts`](../extensions/lib/main-agent-lookup.ts) | `scripts/context-expansion-tests.cjs`, `scripts/runtime-lookup-tests.cjs`, `scripts/lookup-budget-tests.cjs`, `scripts/lookup-paging-tests.cjs`, `scripts/main-agent-lookup-tests.cjs` |
 | [Settings](#commands-and-settings) | [`config.ts`](../extensions/lib/config.ts), [`settings-menu.ts`](../extensions/lib/settings-menu.ts) | `scripts/config-tests.cjs`, `scripts/settings-menu-tests.cjs` |
@@ -43,11 +43,10 @@ following tests are in the source checkout, not the published package.
 
 Pi owns the `/compact` command, manual/threshold/overflow triggers, cut point and recent tail. Pi's
 `keepRecentTokens` default is 20,000 in the pinned version; the actual tail depends on the cut.
-The extension can change the TUI description for `/compact`, not its handler. In `verbatim` mode,
+The extension can change the TUI description for `/compact`, not its handler.
 `session_before_compact` renders Pi's two prepared lists in order and returns `firstKeptEntryId`
 and `tokensBefore` unchanged. Free-form compaction instructions do not steer this renderer.
-An unsuccessful build can [cancel or yield to Pi](#failure-handling); verbatim mode alone is not
-an unconditional guarantee against model fallback.
+An unsuccessful build [explicitly cancels](#failure-handling) rather than yielding to Pi's summarizer.
 
 ### What a span stores
 
@@ -83,8 +82,8 @@ old canonical row; native replay, retained reads and the tail can reflect that e
 `buildMechanicalSummary` rebuilds from these inputs in order:
 
 ```text
-collect base and spans; resolve native groups and eligible read copies
-  → insert reads at recorded positions
+collect base and spans; validate stored tool records
+  → resolve native groups and eligible read copies; insert reads at recorded positions
   → prune turns and apply text-only modes
   → replace native turns with protected slots; protect FULL PROSE rows
   → limit individual prose rows, then apply the aggregate cap
@@ -165,10 +164,10 @@ before the cut can change mode. A raw message, custom message or branch summary 
 keep its owner locked. Agent/tool subrows in the editor inspect the owning turn, not independently
 editable units.
 
-`/filter-later` (`/fl`) sends an ordinary user message from an idle verbatim session with no
-queued input. An input bridge appends `transparent-compact:aside-turn` at `message_end`, just
-before Pi persists that user message. The next raw user entry consumes the marker and must match
-its timestamp. Later inputs or session changes clear a failed bridge. There is no classifier.
+`/filter-later` (`/fl`) sends an ordinary user message from an idle session with no queued input.
+An input bridge appends `transparent-compact:aside-turn` at `message_end`, just before Pi
+persists that user message. The next raw user entry consumes the marker and must match its
+timestamp. Later inputs or session changes clear a failed bridge. There is no classifier.
 
 **Eligible asides are pruned at the next verbatim compaction**, manual or automatic, including the
 first phase of `/compact-filtered`. Tail-overlapping asides stay visible; the editor can toggle
@@ -207,11 +206,11 @@ editor allows downgrading a pin without successfully replaying it first.
 
 ### Standalone revisions
 
-`/compact-filtered`, `/filter-turns` and `/retain-reads` require an idle TUI, empty queue and
-verbatim mode. `/compact-filtered` waits for Pi's ordinary manual compaction callback and checks
-session, branch and checkpoint before opening `/filter-turns`. Recognized already-compacted or
-too-small outcomes can open an existing checkpoint on an unchanged session and leaf. Other
-failures stop the workflow. Escaping the editor leaves a completed compaction intact.
+`/compact-filtered`, `/filter-turns` and `/retain-reads` require an idle TUI and an empty queue.
+`/compact-filtered` waits for Pi's ordinary manual compaction callback and checks session, branch
+and checkpoint before opening `/filter-turns`. Recognized already-compacted or too-small
+outcomes can open an existing checkpoint on an unchanged session and leaf. Other failures stop
+the workflow. Escaping the editor leaves a completed compaction intact.
 
 The editors use a local draft and confirmation. Editing a checkpoint requires an editable span;
 it does not compact more history, move the cut, start a turn or rewrite any existing session entry.
@@ -228,8 +227,8 @@ size the original; `context_with_system` applies the revision to actual requests
 
 A no-op requires unchanged turn choices, read settings and rendered retained copies. The comparison
 rebuilds those copies from branch inputs at the saved anchor and at the current leaf, not from
-summary text. A new LATEST read in the tail, a context edit or a changed declaration can therefore
-save a revision even if the turn review lists no changes.
+summary text. A new LATEST read in the tail, a context edit or a changed declaration can require
+a revision without changing turn modes. The turn review flags the retained-read refresh separately.
 
 ## Explicit read retention
 
@@ -287,9 +286,10 @@ unless specified otherwise.
   native cost. The remaining row budget has a 500-character floor. The surviving location table
   costs space too.
 
-The pure `capSpans` renderer validates version-2 records by exact canonical round-trip. It never
-parses historical tool lines to recover structure or mutates the canonical inputs. For each pass,
-walk oldest first across spans and stop when the budget fits:
+Stored version-2 tool records must round-trip to their canonical row before remapping. The pure
+`capSpans` renderer checks its inputs independently. It neither parses opaque tool text for
+structure nor mutates canonical inputs. Each pass walks oldest first across spans and stops when
+the budget fits:
 
 1. Tighten literal Bash previews to 120 encoded units, then make a separate pass at 80. Use the
    canonical head, not the previous reduction. Structured outlines and outcome suffixes stay whole.
@@ -304,13 +304,11 @@ mean aggregate omissions or user shortening. Both can occur. Opaque bases, nativ
 FULL PROSE, retained reads and prune markers can force overshoot. Larger limits on a later rebuild
 can restore capped content without reading files or recovering history.
 
-In `warn`, `chooseCapBudget` can ask to trim, disable the cap for the session, change the budget
-or cancel. Without an interactive selector it warns and applies the cap if it detects a need.
-The warning test and renderer account for the dictionary on opposite sides of the 500-character
-floor, so some trimming can occur without a dialog. Also, changing cap settings in the dialog
-persists a branch entry immediately; in a standalone editor, that can fail its own leaf check and
-cancel the pending revision while keeping the cap change. Set the policy in `/compact-settings`
-first to avoid this interaction.
+In `warn`, `chooseCapBudget` asks only if the candidate rendering would shorten or omit content.
+That decision includes the dictionary and the row-budget floor. Without an interactive selector,
+it warns and applies the reductions. Ordinary compaction persists cap-setting choices as they
+are made; standalone editors stage them until the revision passes its budget and branch checks.
+Cancelling an edit discards its staged cap change.
 
 ### Live context size preview
 
@@ -337,13 +335,12 @@ window blocks the check.
 
 | Phase | Inputs to the check |
 |---|---|
-| Save (`checkCheckpointBudget`) | Framed, expanded checkpoint and projected tail, plus a character-based estimate of the system prompt. No explicit tool schema or reminder cost. |
-| Request (`context_with_system`) | Projected and framed messages after system/tool restoration, including a reminder if present. On projection or budget failure the hook notifies, explicitly calls `ctx.abort()` and throws. |
+| Preview and save (`estimateCheckpoint`) | Framed, expanded checkpoint and projected tail, with the current system prompt, active tool schemas and expected reminder. Save re-estimates the rendering with the accepted cap choice. |
+| Request (`context_with_system`) | Actual projected and framed messages after system/tool restoration, including any reminder delivered. On projection or budget failure the hook notifies, explicitly calls `ctx.abort()` and throws. |
 
-A FULL revision can thus save with the preview showing `OVER` and immediately block the next
-request. Downgrade the protected selection in the editor. The guard does not silently trim native
-payloads or protected prose. Pi's host views and boundary selection can still estimate the original
-saved summary rather than the actual request.
+An over-budget protected selection is rejected before saving. The request check still guards
+against later changes and does not silently trim protected prose or native payloads. Pi's host
+views and boundary selection can still estimate the saved summary rather than the actual request.
 
 ## Instruction envelope and persistent re-orientation
 
@@ -375,16 +372,18 @@ it can remove or duplicate the replay. Other transforms and provider conversion 
 The reminder is a persisted `transparent-compact:reorient` custom message keyed to the compaction
 and current revision. On normal starts `before_agent_start` supplies it if missing from the branch.
 For a mechanical `session_compact` with `willRetry` or a live `ctx.signal`, the extension steers it
-into the continuation. Idle compaction does not start work. `projectReorientation` keeps only the
-last matching reminder already in the request and moves it after pending input until a non-error,
-non-aborted assistant message has been recorded after the checkpoint/revision. Later it stays in
-historical position. Managed reminders are skipped when creating spans; obsolete ones are removed
-from projected context, not raw history. Unrelated prose and opaque bases are never searched for
-reminder text to delete.
+into the continuation. Queued input after post-run compaction can bypass the normal start hook.
+On that resumed request, `context_with_system` supplies a missing reminder for the active
+checkpoint and schedules a context-only save without queuing another turn. It does not override
+an earlier transform that removes a recorded reminder. Idle compaction does not start work.
 
-In Pi `1.1.0`, input queued during post-run compaction can resume without running a normal start
-hook or receiving the steered reminder. The final hook does not create a missing reminder. The
-reminder's goal is to restore needed inputs, distinguish historical claims from evidence, check
+`projectReorientation` keeps only the last matching reminder and moves it after pending input
+until a non-error, non-aborted assistant message is recorded after the checkpoint or revision.
+Later it stays at its recorded position. Managed reminders are skipped when creating spans, and
+obsolete ones are removed from projected context, not raw history. Unrelated prose and opaque
+bases are never searched for reminder text to delete.
+
+The reminder's goal is to restore needed inputs, distinguish historical claims from evidence, check
 current files/Git when it matters, and avoid repeating completed actions. It asks for a reread
 before overwriting an existing file with `write` unless the contents are in view, not before every
 small edit. Tests verify prompt delivery in their fixtures, not model compliance.
@@ -414,20 +413,19 @@ and expansion target index still come from the active session.
 ### Focused expansion
 
 Canonical anchors record entry IDs and, for calls, block indices, IDs and names. The builder remaps
-anchors during row changes and emits targets for **surviving** signatures, displayed custom quotes
-and shortened prose. No target is generated for an omitted row, unshortened prose or a hidden
-custom body. `expandTargets` uses literal matching and verifies the stored source digest. Ambiguous
-matches page candidates; select one with the same text plus its returned `selector`. Page payloads
-with the returned `cursor`, keeping other inputs fixed. Restart if the candidate set or source
-changes. An unmatched quote is not a general branch search.
+anchors during row changes and indexes the exact surviving call text, displayed custom quotes and
+shortened prose. No target is generated for an omitted row, a call in an opaque tool row,
+unshortened prose or a hidden custom body. `expandTargets` uses literal matching and verifies the
+stored source digest. Ambiguous matches page candidates; select one with the same text plus its
+returned `selector`. Page payloads with the returned `cursor`, keeping other inputs fixed.
+Restart if the candidate set or source changes. An unmatched quote is not a general branch search.
 
 Expansion of a call returns its recorded arguments and the matched raw result, including text,
 status, structured content when present and an omitted-image count. It can find results outside
 the compaction preparation. A context-edited read can show replacement text inline while expanding
 its unchanged call returns the **original** output. A changed call can fail digest validation.
 Standalone Bash, displayed custom messages and shortened prose return their recorded fields or
-text, not image bytes. One known cap edge: an equal-length quote-to-ellipsis change can leave a
-visible Bash quote out of sync with its target. A shorter distinctive prefix can still match.
+text, not image bytes.
 
 ### Transcript tools and budgets
 
@@ -488,12 +486,11 @@ rewritten.
 or merge edited fields into the project or global Pi settings file and apply a patch. Start with
 Pi's effective settings (including trusted project overrides). Environment variables override
 supported initial keys; branch entries patch the resulting defaults in order. A null branch patch
-clears that key's override. `transparent-compact:settings`, `transparent-compact:cap-compaction`
-and `transparent-compact:compaction-method` participate. The direct-recovery lock is separate.
+clears that key's override. `transparent-compact:settings` and `transparent-compact:cap-compaction`
+participate. The direct-recovery lock is separate.
 
 | Preference under `transparentCompact` | Default | Environment suffix after `MECH_COMPACT_` |
 |---|---|---|
-| `compactionMethod` | `verbatim` (`summary` is experimental) | — |
 | `capMode` | `warn` | — |
 | `maxSummaryChars` / `maxSummaryPercent` | 25% of the model window | `MAX_SUMMARY_CHARS` / `MAX_SUMMARY_PERCENT` |
 | `maxUserPromptChars` / `maxAssistantProseChars` | 4,000 / 8,000; zero disables the respective limit | — |
@@ -518,23 +515,11 @@ chosen file, so treat exports as sensitive historical data, not sanitized transc
 | `session_before_compact` outcome | Effect |
 |---|---|
 | `{ compaction }` | Pi can append the mechanical result at its chosen boundary. |
-| `{ cancel: true }` | Stop compaction, for example after a cancelled cap decision. |
-| No override | Pi can run its default summarizer if the operation is still active. No preparation, an already-aborted signal or two empty lists also produce no override. |
+| `{ cancel: true }` | Stop without saving a checkpoint: missing or empty preparation, abort, cancelled cap decision or build failure. |
 
-On a mechanical build exception, the hook cancels for matched asides, active pruning, text-only
-modes, FULL PROSE, native fidelity or a nonempty read selection **already resolved during the
-build**. Otherwise it reports the error and permits Pi's fallback. A saved FIRST/LATEST preference
-alone cannot block fallback if read discovery fails before that guard is set. A failed standalone
-revision does not invoke Pi compaction at all.
-
-Switching to `summary` does not replace an existing checkpoint by itself. On the next compaction,
-the hook prepares Pi's `previousSummary` from the revision or native/text-mode projection when
-needed, flattens native messages to text, and adjusts file-operation metadata. Pi then summarizes
-normally. If native projection throws during that handoff, Pi can log the hook exception and
-summarize the stale original preparation. That can put text excluded by a standalone revision
-back into the summary request. It differs from the explicit request abort in `context_with_system`.
-Repair or downgrade an invalid native pin before switching. Switching back after a summary keeps
-that summary as an opaque base; only subsequent spans are mechanical.
+A failed build reports an error and explicitly cancels even if notification fails. Returning no
+override or letting an exception escape can hand control to Pi's default summarizer. The
+extension does neither. A failed standalone revision does not invoke Pi compaction.
 
 ## Persisted formats and compatibility
 
@@ -546,8 +531,9 @@ format; record deprecation versions and agree on a removal window before droppin
 |---|---|
 | Mechanical checkpoint without `span.lines`, or Pi summary | Preserve as an opaque base. Do not reconstruct covered history, parse the base for individual turns or recut the session. |
 | Older spans missing per-row metadata | Render stored text. Without owners, rows are not individually selectable; without a read position, an extra read copy cannot be inserted; without expansion provenance, use branch search rather than quote expansion. Do not guess these fields from prose. |
-| Missing, unsupported or mismatching tool records | The pure cap validator treats the row as opaque, so it can be omitted but not structurally tightened; dictionary bindings may be absent. Malformed arrays can still fail earlier remapping/accounting. |
+| Malformed, unsupported or mismatching tool records | Discard invalid metadata in the working copy before remapping. Surviving opaque tool rows flag unresolved location IDs. The cap may omit these rows but cannot tighten them or infer bindings. |
 | Older optional mode or coverage fields | Missing optional modes mean no such selection; missing coverage timestamps do not get invented. Legacy `[ok]` remains display text, not an observed exit status. |
+| Legacy `compactionMethod` setting or `transparent-compact:compaction-method` entry | Summary writing was retired in `0.15.0`. A saved `summary` selection only triggers a warning; it does not select a writer or rewrite settings. |
 | Legacy `autoFilter` or `transparent-compact:auto-filter` | Ignored since `/filter-auto` was removed in `0.13.2`. They do not disable a `/fl` request. |
 
 ## Verification
