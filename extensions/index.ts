@@ -820,41 +820,43 @@ function reorientationText(entries: SessionEntry[], filtered: boolean, fidelity:
   return `${recoveryText(entries, REORIENT_BLOCK)}${filtered ? `\n\n${FILTER_EXPLANATION}` : ""}${fidelity ? `\n\n${FIDELITY_EXPLANATION}` : ""}`;
 }
 
-function reorientationMessage(entries: SessionEntry[], compactionId: string, filtered = false, revisionId = compactionId, fidelity = false) {
-  return { customType: REORIENT_MESSAGE, content: reorientationText(entries, filtered, fidelity),
-    display: false, details: { compactionId, ...(revisionId !== compactionId ? { revisionId } : {}) } };
+function reorientationMessage(entries: SessionEntry[], compactionId: string, revisionId = compactionId) {
+  return { customType: REORIENT_MESSAGE, display: false,
+    content: reorientationText(entries, filteredTurns(entries).length > 0, Object.keys(turnFidelities(entries)).length > 0),
+    details: { compactionId, ...(revisionId !== compactionId ? { revisionId } : {}) } };
 }
 
 function isReorientation(msg: AgentMessage): boolean {
   return msg.role === "custom" && msg.customType === REORIENT_MESSAGE;
 }
 
-function reorientationFor(msg: AgentMessage, compactionId: string, revisionId: string): boolean {
-  const details = msg.role === "custom" ? msg.details as { compactionId?: string; revisionId?: string } | undefined : undefined;
-  return isReorientation(msg) && details?.compactionId === compactionId &&
+function reorientationFor(record: { customType: string; details?: unknown }, compactionId: string, revisionId: string): boolean {
+  const details = record.details as { compactionId?: string; revisionId?: string } | undefined;
+  return record.customType === REORIENT_MESSAGE && details?.compactionId === compactionId &&
     (details.revisionId ?? details.compactionId) === revisionId;
 }
 
-/** Keep one current, persisted checklist. Obsolete managed messages can still be
- * in Pi's retained tail, but are never presented as conversation or summarized.
- * On the first request, move the checklist after pending input/other transforms.
- * Later requests keep it in history before the work that followed it. */
-function projectReorientation(messages: AgentMessage[], entries: SessionEntry[]): AgentMessage[] {
+function hasReorientation(entries: SessionEntry[], compactionId: string, revisionId: string): boolean {
+  return entries.some((entry) => entry.type === "custom_message" && reorientationFor(entry, compactionId, revisionId));
+}
+
+/** Keep one current checklist, last on the first request and in historical order after that. */
+function projectReorientation(messages: AgentMessage[], entries: SessionEntry[], pendingCompactionId?: string): {
+  messages: AgentMessage[]; missing?: ReturnType<typeof reorientationMessage>;
+} {
   const compaction = latestVerbatimCompaction(entries);
   const anchor = latestFilterRevision(entries) ?? compaction;
-  let selected = -1;
-  for (let i = 0; i < messages.length; i++)
-    if (compaction && reorientationFor(messages[i], compaction.id, anchor!.id)) selected = i;
+  const selected = compaction && anchor ? messages.findLastIndex((m) => m.role === "custom" && reorientationFor(m, compaction.id, anchor.id)) : -1;
   const result = messages.filter((m, i) => !isReorientation(m) || i === selected);
-  if (selected < 0 || !compaction) return result;
-  const answered = entries.slice(entries.indexOf(anchor!) + 1).some((e) =>
+  if (!compaction || !anchor || (selected < 0 && compaction.id !== pendingCompactionId)) return { messages: result };
+  const answered = entries.slice(entries.indexOf(anchor) + 1).some((e) =>
     e.type === "message" && e.message.role === "assistant" &&
     e.message.stopReason !== "aborted" && e.message.stopReason !== "error");
-  if (!answered) {
-    const checklist = messages[selected];
-    return [...result.filter((m) => m !== checklist), checklist];
-  }
-  return result;
+  if (answered) return { messages: result };
+  if (selected >= 0) return { messages: [...messages.filter((m) => !isReorientation(m)), messages[selected]] };
+  if (hasReorientation(entries, compaction.id, anchor.id) || !messages.some((m) => m.role === "compactionSummary")) return { messages: result };
+  const missing = reorientationMessage(entries, compaction.id, anchor.id);
+  return { messages: [...result, { role: "custom", timestamp: Date.now(), ...missing }], missing };
 }
 
 /** Attribute generated notice costs without touching quoted historical text.
@@ -1587,43 +1589,41 @@ export default function (pi: ExtensionAPI) {
     warnLegacySummary(ctx, ctx.sessionManager.getBranch());
   });
 
-  // Starting/resuming a run persists the checklist AFTER the starting user
-  // message. Existing branch history, not an in-memory flag, prevents repeats.
   pi.on("before_agent_start", (_event, ctx) => {
     const entries = ctx.sessionManager.getBranch();
     const compaction = latestVerbatimCompaction(entries);
     if (!compaction) return;
     const revisionId = latestFilterRevision(entries)?.id ?? compaction.id;
-    const found = entries.some((e) => {
-      if (e.type !== "custom_message" || e.customType !== REORIENT_MESSAGE) return false;
-      const details = e.details as { compactionId?: string; revisionId?: string } | undefined;
-      return details?.compactionId === compaction.id && (details.revisionId ?? details.compactionId) === revisionId;
-    });
-    if (!found) return { message: reorientationMessage(entries, compaction.id, filteredTurns(entries).length > 0, revisionId, Object.keys(turnFidelities(entries)).length > 0) };
+    if (!hasReorientation(entries, compaction.id, revisionId))
+      return { message: reorientationMessage(entries, compaction.id, revisionId) };
   });
 
-  // Between-turn compaction and overflow continuation do not necessarily pass
-  // through before_agent_start. Steering is consumed by Pi before that next
-  // request and persists the same custom message. Idle/post-run compactions wait
-  // for the next starting message instead; the checklist must not start a run.
+  let pendingReorientation: { sessionId: string; compactionId: string; scheduled?: boolean } | undefined;
   pi.on("session_compact", (event, ctx) => {
+    pendingReorientation = undefined;
     if ((event.compactionEntry.details as { kind?: string } | undefined)?.kind !== MECH_KIND) return;
-    if (event.willRetry || ctx.signal)
-      pi.sendMessage(reorientationMessage(ctx.sessionManager.getBranch(), event.compactionEntry.id,
-        ((event.compactionEntry.details as { filteredTurnIds?: string[] }).filteredTurnIds?.length ?? 0) > 0, event.compactionEntry.id,
-        Object.keys((event.compactionEntry.details as { fidelity?: TurnFidelities }).fidelity ?? {}).length > 0), { deliverAs: "steer" });
+    const compactionId = event.compactionEntry.id;
+    if (event.willRetry || ctx.signal) {
+      pi.sendMessage(reorientationMessage(ctx.sessionManager.getBranch(), compactionId), { deliverAs: "steer" });
+    } else if (event.reason !== "manual") {
+      pendingReorientation = { sessionId: ctx.sessionManager.getSessionId(), compactionId };
+    }
   });
 
-  // Run after ordinary transforms and system/tool restoration. Preserve all
-  // non-managed messages, remove old checklists even if they survive in the tail,
-  // and keep the current one active on subsequent requests (not just the first).
   pi.on("context_with_system", (event, ctx) => {
     const entries = ctx.sessionManager.getBranch();
     const hasFullProse = fullProseTurns(entries).length > 0;
     try {
-      const projected = projectReorientation(projectCheckpoint(event.messages, entries), entries);
-      const messages = latestVerbatimCompaction(entries) ? frameCheckpoint(projected) : projected;
+      const signal = ctx.signal;
+      const pending = signal && !signal.aborted && pendingReorientation?.sessionId === ctx.sessionManager.getSessionId() ? pendingReorientation : undefined;
+      const projected = projectReorientation(projectCheckpoint(event.messages, entries), entries, pending?.compactionId);
+      const messages = latestVerbatimCompaction(entries) ? frameCheckpoint(projected.messages) : projected.messages;
       if (hasFullProse || Object.keys(turnFidelities(entries)).length) checkContextBudget(estimateContext(messages, ctx), hasFullProse);
+      // Context-only persistence must not compete with queued user input.
+      if (pending && projected.missing && !pending.scheduled) {
+        pi.sendMessage(projected.missing, { triggerTurn: false });
+        pending.scheduled = true;
+      }
       if (messages.length !== event.messages.length || messages.some((m, i) => m !== event.messages[i])) return { messages };
     } catch (error) {
       ctx.ui.notify(`${hasFullProse ? "Protected turn" : "Full-fidelity"} context blocked: ${errMsg(error)}`, "error");
@@ -1698,12 +1698,10 @@ export default function (pi: ExtensionAPI) {
         const savedEntries = entries.slice(0, entries.indexOf(anchor) + 1);
         const previousRetained = renderRetainedReads(readCatalog(savedEntries, ctx.cwd), savedRetention,
           savedEntries, compaction.firstKeptEntryId, excluded, fidelity, textModes);
-        // LATEST can move (or an output can be context-edited) without a mode
-        // toggle. Compare generated read copies against their original branch
-        // inputs, never by parsing quoted text out of the saved checkpoint.
-        const sameRetention = () => JSON.stringify(retention) === JSON.stringify(savedRetention) &&
-          renderRetainedReads(catalog, retention, entries, compaction.firstKeptEntryId,
-            new Set(previousExcluded), previousFidelity, previousTextModes) === previousRetained;
+        const retentionDiffers = (draft: ReadRetention) => JSON.stringify(draft) !== JSON.stringify(savedRetention) ||
+          renderRetainedReads(catalog, draft, entries, compaction.firstKeptEntryId,
+            new Set(previousExcluded), previousFidelity, previousTextModes) !== previousRetained;
+        let retainedReadsChanged = !reads && retentionDiffers(retention);
         const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id))]);
         const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), entries);
         const initialCap = { mode: capMode, budget: capBudget };
@@ -1747,7 +1745,7 @@ export default function (pi: ExtensionAPI) {
           const restored = new Set(previousFullProse), text = { ...previousTextModes };
           applyTurnSelection(choices, selection, preflags, pruned, kept, modes, restored, text);
           const original = await baseline;
-          if (unchanged(pruned, kept, modes, restored, text) && sameRetention()) return { ...(original ?? measure(saved.summary, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
+          if (unchanged(pruned, kept, modes, restored, text) && !retainedReadsChanged) return { ...(original ?? measure(saved.summary, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
           const presentation = { shortened: false };
           const summary = await renderCheckpoint(pruned, modes, restored, text, placements, true, presentation);
           if (summary === undefined) throw new Error("Checkpoint preview cancelled.");
@@ -1763,12 +1761,13 @@ export default function (pi: ExtensionAPI) {
           const result = await pickRetainedReads(ctx, catalog, retention, excluded, signal, textModes);
           if (!result) return;
           retention = result;
+          retainedReadsChanged = retentionDiffers(retention);
         } else {
-          const result = await pickFilteredTurns(ctx, choices, signal, estimateSelection);
+          const result = await pickFilteredTurns(ctx, choices, signal, estimateSelection, retainedReadsChanged);
           if (result === undefined) return;
           applyTurnSelection(choices, result, preflags, excluded, keptAsides, fidelity, fullProse, textModes);
         }
-        if (unchanged(excluded, keptAsides, fidelity, fullProse, textModes) && sameRetention()) {
+        if (unchanged(excluded, keptAsides, fidelity, fullProse, textModes) && !retainedReadsChanged) {
           ctx.ui.notify("No checkpoint context changes.", "info"); return;
         }
         const expansionTargets: ExpansionTarget[] = [];

@@ -255,9 +255,35 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert(restoredSplit.indexOf(page2) > restoredSplit.indexOf("</compacted-span>"), "restoring a turn restores its original read positions");
 
   const following = rig(); following.append(user("Follow latest"));
-  following.read("GUIDE.md", "OLD_SELECTED_GUIDE");
-  const followingTail = following.append(user("Tail")); await following.compact(followingTail);
-  following.read("GUIDE.md", "NEW_TAIL_GUIDE");
+  const oldGuide = following.read("GUIDE.md", "OLD_SELECTED_GUIDE");
+  const followingTail = following.append(user("Tail")), followingCheckpoint = await following.compact(followingTail);
+  const review = async (refresh, confirm = true) => {
+    const leaf = following.manager.getLeafId();
+    following.ctx.ui.custom = interact(["enter", (screen) => {
+      assert.equal(/refresh retained reads/i.test(screen), refresh);
+      assert.equal(screen.includes("Keep the current checkpoint"), !refresh);
+    }, ...(confirm ? ["enter"] : ["esc", "esc"])]);
+    await following.ext.commands["filter-turns"].handler("", following.ctx);
+    if (refresh && confirm) assert.equal(following.manager.getLeafEntry().customType, "transparent-compact:filter-revision");
+    else assert.equal(following.manager.getLeafId(), leaf);
+  };
+  await review(false);
+  following.manager.appendContextEdit(oldGuide, { content: [text("REPLACED_GUIDE_OUTPUT")] });
+  await review(true);
+  assert(following.manager.getLeafEntry().data.summary.includes("REPLACED_GUIDE_OUTPUT"));
+  following.manager.branch(followingCheckpoint.id);
+  const originalPromptOptions = following.ctx.getSystemPromptOptions;
+  following.ctx.getSystemPromptOptions = () => ({ contextFiles: [] });
+  await review(true);
+  assert(!following.manager.getLeafEntry().data.summary.includes("OLD_SELECTED_GUIDE"));
+  following.ctx.getSystemPromptOptions = originalPromptOptions;
+  following.manager.branch(followingCheckpoint.id);
+  const newerGuide = following.read("GUIDE.md", "NEW_TAIL_GUIDE");
+  await review(true, false);
+  await review(true);
+  assert(!following.manager.getLeafEntry().data.summary.includes("OLD_SELECTED_GUIDE"));
+  assert.equal(JSON.stringify(following.project()).split("NEW_TAIL_GUIDE").length - 1, 1);
+  following.manager.branch(newerGuide);
   following.ctx.ui.custom = interact(["enter", "enter"]);
   await following.ext.commands["retain-reads"].handler("", following.ctx);
   assert.equal(following.manager.getBranch().at(-1).customType, "transparent-compact:filter-revision");

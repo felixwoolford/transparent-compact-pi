@@ -198,8 +198,9 @@ async function runtimeTests(h) {
   const model = { id: "stub-model", provider: "stub", api: "test", name: "Test model", baseUrl: "http://127.0.0.1:1/never",
     reasoning: false, input: ["text"], contextWindow: 100000, maxTokens: 4096,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-  console.log("== Real Pi requests: ~20k tail, persistent checklist, repeated compaction, automatic and overflow continuation ==");
-  for (const retain of [false, true]) for (const mode of ["manual", "pre-run", "threshold", "overflow", "post-run"]) {
+  console.log("== Real Pi requests: ~20k tail, persistent checklist, and queued, automatic and overflow continuations ==");
+  for (const retain of [false, true]) for (const mode of ["manual", "pre-run", "threshold", "overflow", "post-run", "post-run-steer", "post-run-followUp"]) {
+    const postRun = mode.startsWith("post-run"), queue = postRun ? mode.split("-")[2] : undefined;
     const cwd = path.join(root, `reorientation-runtime-${mode}-${retain}`);
     const manager = SessionManager.inMemory(cwd);
     const fixture = scenario.seedScenario(manager, cwd);
@@ -219,7 +220,7 @@ async function runtimeTests(h) {
       requests.push(structuredClone(context));
       const first = turns++ === 0;
       let message;
-      if (first && (mode === "threshold" || mode === "post-run")) {
+      if (first && (mode === "threshold" || postRun)) {
         message = scenario.assistant(mode === "threshold" ? [scenario.call("ordinary_work", {}, "work")] : [scenario.text("Stage done.")], mode === "threshold" ? "toolUse" : "stop");
         message.usage = { ...message.usage, input: 90000, totalTokens: 90000 };
       } else if (first && mode === "overflow") {
@@ -241,11 +242,22 @@ async function runtimeTests(h) {
     loaded.extensions[0].handlers.set("context", [({ messages }) => ({ messages: [...messages, {
       role: "custom", customType: "test:late-context", content: "LATE_CONTEXT_TRANSFORM", display: false, timestamp: 0,
     }] })]);
+    const queuedTask = "QUEUED_AFTER_COMPACTION";
+    let queued;
+    if (queue) session.subscribe((event) => {
+      if (event.type === "compaction_start" && event.reason === "threshold" && !queued) queued = session[queue](queuedTask);
+    });
     try {
       if (mode === "manual") await session.compact();
       await session.prompt(scenario.prompt);
-      if (mode === "post-run") {
+      if (queue) {
+        assert(queued, "queued input during compaction"); await queued;
+        assert.equal(requests.length, 2, "one resumed request, with no reminder-only turn");
+        assert(requests[1].messages.slice(0, -1).some((m) => JSON.stringify(m).includes(queuedTask)));
+        assert.equal(count(JSON.stringify(requests[1]), heading), 1, "queued input and the reminder arrive together");
+      } else if (postRun) {
         assert.equal(requests.length, 1, "post-run compaction/checklist must not start an unsolicited response");
+        assert(!manager.getBranch().some((e) => e.type === "custom_message" && e.customType === kind));
         await session.prompt("Start the next stage.");
       }
       const compactions = manager.getBranch().filter((e) => e.type === "compaction");
@@ -260,7 +272,7 @@ async function runtimeTests(h) {
       assert.equal(Object.keys(c.details.readRetention.defaults).length, retain ? 2 : 0);
       const marked = requests.map((r) => JSON.stringify(r).includes(heading));
       const startsCompacted = mode === "manual" || mode === "pre-run";
-      assert.deepEqual(marked, startsCompacted ? [true, true] : mode === "post-run" ? [false, true] : [false, true, true], mode);
+      assert.deepEqual(marked, startsCompacted ? [true, true] : postRun ? [false, true] : [false, true, true], mode);
       const branch = manager.getBranch();
       const keptIndex = branch.findIndex((e) => e.id === c.firstKeptEntryId);
       const compactIndex = branch.findIndex((e) => e.id === c.id);

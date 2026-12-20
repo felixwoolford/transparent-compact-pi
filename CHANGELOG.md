@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.5
+## 0.15.0
 
 - Retire model-summary compaction and remove **Compaction method** from
   `/compact-settings`. Failed verbatim compactions cancel instead of falling
@@ -13,6 +13,11 @@
 - Use the same context estimate for protected turn previews and saves, including
   active tool schemas and the re-orientation reminder. Reject over-budget
   revisions before saving and keep the final request check.
+- Include the re-orientation reminder on the first request for steering or
+  follow-up input queued during compaction, without starting a separate turn.
+- Fix `context_expand` for exact Bash quotes that survive checkpoint trimming.
+- Show pending retained-read refreshes in `/filter-turns` review, even when no
+  turn modes changed.
 - Replace the [design reference](docs/DESIGN.md) with a guide that distinguishes
   raw history, canonical spans, saved checkpoints, and actual model requests.
 

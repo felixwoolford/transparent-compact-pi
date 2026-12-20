@@ -108,7 +108,7 @@ const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximum
  * Subentries are inspection-only: Space changes their owning user turn.
  */
 export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn[], signal: AbortSignal,
-  estimate?: ContextEstimator): Promise<TurnSelection | undefined> {
+  estimate?: ContextEstimator, retainedReadsChanged = false): Promise<TurnSelection | undefined> {
   return ctx.ui.custom<TurnSelection | undefined>((tui, theme, kb, done) => {
     const selected = new Set(turns.filter((turn) => turn.selected).map((turn) => turn.id));
     const fidelity: TurnFidelities = Object.fromEntries(turns.filter((turn) => turn.fidelity && !selected.has(turn.id)).map((turn) => [turn.id, turn.fidelity!]));
@@ -380,6 +380,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
             const changes = turns.filter((turn) => !turn.unavailable &&
               (modeOf(turn) !== originalMode(turn) || (!!turn.selected && !selected.has(turn.id))));
             review = [
+              ...(retainedReadsChanged ? [{ kind: "note" as const, text: "Saving will refresh retained reads." }] : []),
               ...changes.flatMap((turn): PreviewLine[] => {
                 const checked = selected.has(turn.id), mode = modeOf(turn);
                 const action = turn.deferred && checked ? "Pending exclusion (recent tail unchanged)"
@@ -398,7 +399,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, turns: FilterTurn
                 return [{ text: `${action}: turn ${turn.id} (${MODE_LABELS[before]} → ${MODE_LABELS[mode]})`, kind: "heading" },
                   ...content, { text: "", kind: "content" }];
               }),
-              ...(changes.length ? [] : [{ kind: "note" as const, text: selected.size ? "No changes; previously filtered turns remain excluded."
+              ...(changes.length || retainedReadsChanged ? [] : [{ kind: "note" as const, text: selected.size ? "No changes; previously filtered turns remain excluded."
                 : "No filtering changes. Keep the current checkpoint." }])];
             scroll = 0;
           }

@@ -191,6 +191,35 @@ module.exports = async function (h) {
   } while (proseCursor);
   assert.equal(whole, longProse);
 
+  for (const [encodedLength, padding, batched] of [[121, 200, false], [81, 275, false], [121, 200, true]]) {
+    const session = SessionManager.inMemory(root), context = makeContext(session, root);
+    session.appendCustomEntry("transparent-compact:cap-compaction", { mode: "on", budget: { unit: "chars", value: 500 } });
+    const commands = ["echo " + "a".repeat(encodedLength - 7), "echo " + "b".repeat(150)];
+    const calls = commands.map((command, i) => toolCall("bash", { command }, `boundary-${i}`));
+    const args = [session.appendMessage(user("u".repeat(padding)))], sourceIds = [];
+    if (batched) {
+      const id = session.appendMessage(assistant(calls, "toolUse"));
+      args.push(id); sourceIds.push(id, id);
+    }
+    const resultIds = calls.map((call, i) => {
+      if (!batched) {
+        const id = session.appendMessage(assistant([call], "toolUse"));
+        args.push(id); sourceIds.push(id);
+      }
+      const id = session.appendMessage(output(call.id, "bash", `RESULT_${i}`));
+      args.push(id); return id;
+    });
+    const kept = session.appendMessage(user("Tail"));
+    const c = await compact(ext, context, args, kept);
+    const rows = c.summary.split("\n").filter((line) => line.startsWith("[Tools]: "));
+    assert.equal(rows.length, batched ? 1 : 2);
+    const stubs = rows.flatMap((line) => line.slice("[Tools]: ".length).split("; "));
+    assert.equal(stubs.length, 2);
+    if (!batched) assert(stubs[0].includes(JSON.stringify(commands[0])), "the equal-length replacement was not applied");
+    assert(stubs[1].includes("…"), "the second call was tightened");
+    stubs.forEach((text, i) => assert.deepEqual(expandCheckpointText(context, { text }).entryIds, [sourceIds[i], resultIds[i]], text));
+  }
+
   // Stable final-row provenance through preview tightening, prefix folding, deletion,
   // retained-read insertion, whole-turn filtering and native-fidelity replacement.
   const calls = ["A", "B"].map((label) => ({ prefix: "bash ", command: commandPreview(JSON.stringify(label.repeat(500))), suffix: "" }));

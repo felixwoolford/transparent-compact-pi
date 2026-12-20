@@ -149,19 +149,15 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
     }), tightened, trimmed, locationIds: currentIds(),
   });
   const render = (row: Row) => renderToolLine(row.calls!, row.preview, row.prefix);
-  const update = (row: Row) => {
-    const text = render(row);
-    if (text.length < row.text.length) {
-      size += text.length - row.text.length;
-      row.text = text;
-      row.tightened = true;
-    }
-  };
   for (const max of [120, 80]) {
     for (const rows of states) for (const row of rows) {
       if (!row.calls?.some((call) => call.command)) continue;
+      const text = renderToolLine(row.calls, max, row.prefix);
+      if (text.length >= row.text.length) continue;
+      size += text.length - row.text.length;
+      row.text = text;
       row.preview = max;
-      update(row);
+      row.tightened = true;
       if (size <= budget) return finish();
     }
   }
