@@ -5,8 +5,8 @@ export const TOOL_PREFIX = "[Tools]: ";
 const BASH_EXECUTION_PREFIX = "[BashExecution]: ";
 const USER_PREFIX = "[User]: ";
 const ASSISTANT_PREFIX = "[Assistant]: ";
-const USER_PROMPT_MARKER = "… (very large user prompt truncated)";
-const ASSISTANT_PROSE_MARKER = "… (very large assistant message truncated)";
+const USER_PROMPT_MARKER = "… (large user message truncated; if needed, recover with context_expand)";
+const ASSISTANT_PROSE_MARKER = "… (large assistant message truncated; if needed, recover with context_expand)";
 export const isToolLine = (line: string): boolean => line.startsWith(TOOL_PREFIX) || line.startsWith(BASH_EXECUTION_PREFIX);
 export const isUserLine = (line: string): boolean => line.startsWith(USER_PREFIX);
 export const isProseLine = (line: string): boolean => isUserLine(line) || line.startsWith(ASSISTANT_PREFIX);
@@ -93,14 +93,15 @@ export function labelOpaqueToolRows(span: SpanContent, lines: string[]): string[
 /** Limit each message's prose before measuring the total checkpoint budget.
  * Keep row indices and canonical spans unchanged.
  */
-export function limitProseLines(span: SpanContent, maxUserPromptChars: number, maxAssistantProseChars: number): string[] {
+export function limitProseLines(span: SpanContent, maxUserPromptChars: number, maxAssistantProseChars: number,
+  guidance: (text: string) => string = (text) => text): string[] {
   if (maxUserPromptChars === 0 && maxAssistantProseChars === 0) return span.lines;
   return span.lines.map((line, index) => {
     if (span.protectedLines?.includes(index)) return line;
     if (maxUserPromptChars > 0 && line.length > USER_PREFIX.length + maxUserPromptChars && line.startsWith(USER_PREFIX))
-      return headPrefix(line, USER_PREFIX.length + maxUserPromptChars) + USER_PROMPT_MARKER;
+      return headPrefix(line, USER_PREFIX.length + maxUserPromptChars) + guidance(USER_PROMPT_MARKER);
     if (maxAssistantProseChars > 0 && line.length > ASSISTANT_PREFIX.length + maxAssistantProseChars && line.startsWith(ASSISTANT_PREFIX))
-      return headPrefix(line, ASSISTANT_PREFIX.length + maxAssistantProseChars) + ASSISTANT_PROSE_MARKER;
+      return headPrefix(line, ASSISTANT_PREFIX.length + maxAssistantProseChars) + guidance(ASSISTANT_PROSE_MARKER);
     return line;
   });
 }
@@ -208,7 +209,7 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
       if (row.protected || !line.startsWith("[User]:") || line.length <= 120) continue;
       const original = spans[span].lines[row.index];
       // Shorten only the actual prompt prefix, not the per-prompt marker.
-      const visiblePrefix = original === line ? line.length : line.length - USER_PROMPT_MARKER.length;
+      const visiblePrefix = original === line ? line.length : line.length - guidance(USER_PROMPT_MARKER).length;
       const head = headPrefix(original, Math.min(120, visiblePrefix));
       const stub = `${head}${guidance(`…[truncated +${original.length - head.length} chars — use context_expand to expand, or context_lookup to ask a question]`)}`;
       if (stub.length >= line.length) continue;

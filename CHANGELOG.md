@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1
+
+- When a checkpoint truncates a large user or assistant message, the inline
+  marker now points the agent to `context_expand` if it needs the full text.
+
 ## 0.16.0
 
 - **Removed `/compact-filtered`.** Run `/compact` to create a checkpoint,

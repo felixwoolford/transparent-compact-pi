@@ -318,10 +318,14 @@ async function main() {
     }
 
     // A truncation suffix is generated text; its retained user prefix is not.
-    const { capSpans } = await jiti.import(path.join(root, "extensions/lib/checkpoint-cap.ts"));
-    const capped = capSpans([{ lines: ["[User]: literal context_lookup " + "x".repeat(2000)] }], 500,
-      () => 0, (value) => recoveryText(manager.getBranch(), value));
-    assert(capped.lines[0][0].includes("literal context_lookup"));
+    const { capSpans, limitProseLines } = await jiti.import(path.join(root, "extensions/lib/checkpoint-cap.ts"));
+    const userSpan = { lines: ["[User]: literal context_lookup and context_expand " + "x".repeat(2000)] };
+    const guidance = (value) => recoveryText(manager.getBranch(), value);
+    const limited = limitProseLines(userSpan, 1000, 0, guidance);
+    assert(limited[0].includes("literal context_lookup and context_expand"));
+    assert(!limited[0].includes("recover with context_expand"), "per-message guidance must not advertise a hidden tool");
+    const capped = capSpans([userSpan], 500, () => 0, guidance, undefined, [limited]);
+    assert(capped.lines[0][0].includes("literal context_lookup and context_expand"));
     assert(!capped.lines[0][0].includes("use context_lookup]"));
 
     console.log("== Explicit retrieval skill command uses direct instructions only ==");

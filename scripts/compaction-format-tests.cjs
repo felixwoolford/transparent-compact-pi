@@ -156,7 +156,8 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   ], "toolUse")];
   const limited = await build(prompts, { tail: longTail });
   const fits = await build(prompts, { budget: 17000, warn: true });
-  const marker = "… (very large user prompt truncated)", replyMarker = "… (very large assistant message truncated)";
+  const marker = "… (large user message truncated; if needed, recover with context_expand)";
+  const replyMarker = "… (large assistant message truncated; if needed, recover with context_expand)";
   for (const result of [limited, fits]) {
     assert(span(result.c.summary).includes(`[User]: ${head}${marker}\n`), "do not split an emoji at the 4000-character boundary");
     assert(!result.c.summary.includes("LONG_PROMPT_END"));

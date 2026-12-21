@@ -992,7 +992,7 @@ function buildMechanicalSummary(opts: {
       : `Conversation continues verbatim below — it was not compacted.`;
   overhead += closingLine.length + 2;
   const displayLines = allSpans.map((span) => labelOpaqueToolRows(span,
-    limitProseLines(span, opts.maxUserPromptChars, opts.maxAssistantProseChars)));
+    limitProseLines(span, opts.maxUserPromptChars, opts.maxAssistantProseChars, guidance)));
   const anchors = opts.expansionTargets && allSpans.map((span) => {
     const rows = new Map<number, ExpansionAnchor[]>();
     for (const anchor of span.expansionAnchors ?? []) {

@@ -24,6 +24,7 @@ export function recoveryText(entries: readonly SessionEntry[], text: string): st
   return text
     .replace(" To expand a specific visible tool stub directly, quote it to `context_expand`.", "")
     .replace("use context_expand to expand, or context_lookup to ask a question", "use context_lookup")
+    .replace("recover with context_expand", "recover with the context-recovery tools")
     .replaceAll("`context_lookup`", "the context-recovery tools")
     .replaceAll("context_lookup", "the context-recovery tools");
 }
