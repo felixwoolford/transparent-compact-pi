@@ -81,7 +81,6 @@ module.exports = async function (h) {
   assert(errorQuote && errorQuote.length <= 160 && JSON.parse(errorQuote).endsWith("…"), "abbreviated output quotes remain closed, escaped, and bounded");
   assert(lines.every((line) => !line.includes("\n")), "output quotes cannot inject checkpoint lines");
   assert.doesNotMatch(c.summary, /\brefs?\b|ref=/i, "no checkpoint markers or guidance advertise refs");
-  assert(c.summary.includes("Unlabelled does NOT establish exit 0"));
   assert(c.summary.includes("**Recovering hidden details.** Use `context_lookup`"));
 
   const show = (id, includeRelated, extra = {}, context = ctx) =>

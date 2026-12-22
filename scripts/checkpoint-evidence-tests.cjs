@@ -57,11 +57,10 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
     assert(c.summary.includes(`read ${locationId(c, file)} [unknown]`), file);
   }
   assert(!c.summary.includes("REMOVED_EVIDENCE_SECRET"), "neither successful nor failed output bodies leak");
-  assert(c.summary.includes("Unlabelled does NOT establish exit 0 or passing tests."));
   for (const file of ["docs/a guide.md", "changed.ts"]) assert(!c.summary.includes(file), "operation metadata is not a separate inventory in context");
   assert.deepEqual(c.details.readFiles, ["SPEC.md", "docs/a guide.md"], "metadata retains bare paths");
   assert.deepEqual(c.details.modifiedFiles, ["changed.ts"]);
-  const rule = c.summary.split("\n").find((line) => line.startsWith("**Evidence boundary:**"));
+  const rule = c.summary.split("\n").find((line) => line.startsWith("**Compacted checkpoint boundary:**"));
   assert(rule, "checkpoint has a closing evidence rule");
   assert(c.summary.includes(`</locations>\n\n${rule}\n\nConversation`), "rule sits after the location dictionary, immediately before the tail boundary");
   const next = manager.appendMessage(user("Next retained tail"));
@@ -85,16 +84,17 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   const old = SessionManager.inMemory(cwd);
   const oldTail = old.appendMessage(user("Old retained tail"));
   const oldLine = '[Assistant tool calls] (outputs removed): read(path="OLD.md")';
+  const oldOk = '[Assistant tool calls] (outputs removed): bash(command="old-check") [ok]';
   const oldCustom = '[Custom]: LEGACY_CUSTOM_BODY';
   old.appendCompaction("OLD_CHECKPOINT", oldTail, 1000, {
     kind: "mech-compact", readFiles: ["OLD.md"], modifiedFiles: [],
-    span: { at: "2026-01-01T00:00:00Z", reason: "manual", lines: [oldLine, oldCustom] },
+    span: { at: "2026-01-01T00:00:00Z", reason: "manual", lines: [oldLine, oldOk, oldCustom] },
   }, true);
   const newTail = old.appendMessage(user("New retained tail"));
   const legacy = await compact(ext, makeContext(old, cwd), [oldTail], newTail);
-  assert(legacy.summary.includes(oldLine), "old spans are not rewritten with guessed outcomes");
-  assert(legacy.summary.includes(oldCustom), "previously saved custom-message bodies are not migrated");
-  assert(legacy.summary.includes("legacy calls without status are unknown."));
+  const legacyLines = legacy.summary.split("\n");
+  for (const line of [oldLine, oldOk]) assert(legacyLines.includes(line), "old tool rows are not rewritten with guessed outcomes");
+  assert(legacyLines.includes(oldCustom), "previously saved custom-message bodies are not migrated");
   assert(!legacy.summary.includes("<locations "), "opaque prose does not create dictionary references");
   console.log("== Custom messages: generic bounded stubs, raw recovery, and repeated compaction ==");
   const custom = SessionManager.inMemory(cwd);

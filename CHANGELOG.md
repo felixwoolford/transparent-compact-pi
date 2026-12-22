@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.2
+
+- Relaxed overly prescriptive sections of the agent-facing guidance.
+
 ## 0.16.1
 
 - When a checkpoint truncates a large user or assistant message, the inline

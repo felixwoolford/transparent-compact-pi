@@ -40,9 +40,7 @@ Tool stubs do not preserve the full supporting material. Most output
 and detailed payloads are omitted. Inline observations are historical, not verification
 of unshown details or current state. Unlabelled calls do not establish exit 0 or passing tests.
 
-Prefer `context_lookup` for historical recovery. To recover one visible tool call’s
-arguments and recorded result, quote its stub to `context_expand`. You can also
-quote a custom-message excerpt or truncated passage to expand it.
+Prefer `context_lookup` for historical recovery. If you only need to recover one visible tool call’s arguments and recorded result, you can instead quote its stub to `context_expand`. You can also quote a custom-message excerpt or truncated passage to expand it.
 
 Ask `context_lookup` a **specific historical question** to recover hidden supporting
 evidence. This can avoid repeating slow or unreliable research. For example:
@@ -54,7 +52,7 @@ published source or our own computation? Include the observed output and ENTRY i
 - Re-read project files when you need their current contents.
 - Prefer lookup when you need what was observed earlier, or when recovering earlier external research or expensive computations would avoid repeating slow or unreliable work.
 - Cheap local rereads (including downloaded sources) and recomputations remain reasonable; needing a current external fact may require fresh research.
-- Retained prose can guide continuation without re-verifying every fact. When uncertainty or a contradiction matters to the current task, check the supporting output or verify current state; label unresolved claims unverified. Retrieval establishes what was recorded, not whether an earlier conclusion was correct.
+- Retained prose can guide continuation without re-verifying every fact. When uncertainty or a contradiction matters to the current task, check the supporting output or verify current state. Retrieval establishes what was recorded, not whether an earlier conclusion was correct.
 
 ## How to ask
 
@@ -74,9 +72,3 @@ For `context_lookup`, only supply `question`. Lookup covers all earlier compacti
 3. Distinguish **user instructions**, **observed tool output**, and **reasoning at the time**. A recovered `[thinking]` block is a historical hypothesis, not verified fact. Earlier assistant prose is not independently observed evidence either.
 4. Historical tool output proves what was observed then, not what is true now. Review uncommitted work and re-verify current build/test state when needed. **Before using `write` to replace an existing file, re-read it unless its current contents are already visible in context. Do not reconstruct unchanged sections from memory.** This is not a blanket reread requirement for small exact-match `edit`s.
 5. Lookups can return incomplete findings or fail. State what remains missing; do not invent details or treat a partial answer as exhaustive. A partial search does not establish that something never happened.
-
-## Independent exports
-
-Pi provides `/export` for independent session exports; review exports for sensitive content before sharing.
-
-Session history and recovered findings can contain credentials, private code, and conversation details. Do not commit or share them without the user's explicit approval.

@@ -809,14 +809,13 @@ function applyTurnSelection(choices: FilterTurn[], result: TurnSelection, prefla
 const RECOVERY_SOURCE_GUIDANCE = "Re-read project files for their current contents. Prefer lookup for what was observed earlier or to avoid repeating slow external research or expensive computations; cheap local rereads and recomputations remain reasonable.";
 const RECOVERY_SCOPE_RULE = "Use the recovery tools for history established by this conversation or its checkpoint, not project discovery, requirements never supplied, other sessions, or abandoned branches.";
 
-const REORIENT_BLOCK = `**Post-compaction re-orientation.** ${RECOVERY_HISTORY_NOTE} Selected retained reads and the uncompacted tail remain available as evidence. Recover only hidden information needed for the current task.
-1. **Restore only information needed to continue.** Re-read project files when you need their current contents; cheap local rereads and recomputations are reasonable. If you need an earlier observation, the source of a finding, or the reason for a conclusion that compaction hid, use \`context_lookup\`. This can avoid repeating slow or unreliable research. Restore inputs, not completed actions: do not redo writes, edits, or other state-changing actions merely because their results are hidden. **Before using \`write\` to replace an existing file, re-read it unless its current contents are already visible in context. Do not reconstruct unchanged sections from memory.**
-2. If this is a Git repository, run \`git status\` and review uncommitted work. Re-verify build/test state if you are about to rely on it.
-3. **Distinguish earlier claims from supporting evidence.** Retained assistant prose records what was said, not independent verification. If a task-relevant claim has uncertain provenance or conflicts with new evidence, check its supporting output (using \`context_lookup\` if hidden) or the current source before treating it as established; label unresolved claims unverified. Retrieved reasoning remains a historical hypothesis, and historical outputs do not establish current file or build/test state.`;
+const REORIENT_BLOCK = `**Post-compaction re-orientation.** ${RECOVERY_HISTORY_NOTE} The recent uncompacted tail remains visible in full.
+1. **Restore only information needed to continue the current task.** Re-read project files when you need their current contents; cheap local rereads and recomputations are reasonable. If you need an earlier observation, the source of a finding, or the reason for a conclusion that compaction hid, use \`context_lookup\`. This can avoid repeating slow or unreliable research. Restore inputs, not completed actions: do not redo writes, edits, or other state-changing actions merely because their results are hidden. **Before using \`write\` to replace an existing file, re-read it unless its current contents are already visible in context. Do not reconstruct unchanged sections from memory.**
+2. **Distinguish earlier claims from supporting evidence.** Retained assistant prose records what was said, not independent verification. If a task-relevant claim has uncertain provenance or conflicts with new evidence, check its supporting output (using \`context_lookup\` if hidden) or the current source before treating it as established. Historical outputs do not establish current file or build/test state.`;
 
-const RECOVERY_INSTRUCTIONS = `**Recovering hidden details.** Use \`context_lookup\` with a specific historical question: a subagent searches this conversation's full session history and returns relevant findings.`;
+const RECOVERY_INSTRUCTIONS = `**Recovering hidden details.** Use \`context_lookup\` with a specific historical question. The full session transcript is available to the subagent, which searches it and returns relevant findings.`;
 
-const EVIDENCE_BOUNDARY_RULE = "**Evidence boundary:** Tool stubs omit supporting details. Most output and detailed payloads are omitted. Inline observations are historical, not verification of unshown details or current state. Prefer `context_lookup` for omitted observations or provenance. To expand a specific visible tool stub directly, quote it to `context_expand`. Inspect sources for current state.";
+const EVIDENCE_BOUNDARY_RULE = "**Compacted checkpoint boundary:** Tool stubs omit supporting details. Most output and detailed payloads are omitted. Inline observations are historical, not verification of unshown details or current state. Prefer `context_lookup` for omitted observations or provenance. To expand a specific visible tool stub or truncated passage directly, quote it to `context_expand`. Inspect sources for current state.";
 
 const REORIENT_MESSAGE = "transparent-compact:reorient";
 
@@ -1037,12 +1036,11 @@ function buildMechanicalSummary(opts: {
     opts.notify(guidance(MIXED_CONTEXT_WARNING));
   }
   parts.push(TOOL_DISPLAY_EXPLANATION);
-  parts.push("- [tool error] means the result was flagged as an error; [unknown] means no safely matched result/status. Unlabelled does NOT establish exit 0 or passing tests. → exit N is a reported shell status; output: quotes/extracts selected output, not an inferred verdict. Everything shown is historical. Legacy [ok] only means not flagged as a tool error; legacy calls without status are unknown.");
-  parts.push(guidance("- Custom-message stubs may quote displayed text; full text remains in the session. Stored canonical spans are unchanged; their presentation may tighten under the cap."));
+  parts.push("- [tool error] means the result was flagged as an error; [unknown] means no safely matched result/status. Unlabelled does NOT establish exit 0 or passing tests. → exit N is a reported shell status; outputs show selected quotes or extracts of full output.");
+  parts.push(guidance("- Custom-message stubs may quote displayed text; full text remains in the session."));
   parts.push(
-    "- pi keeps the most recent part of the conversation verbatim (its `keepRecentTokens` setting). The spans below cover only what came *before* that. The retained verbatim conversation begins after the explicit boundary marker at the end of this checkpoint.",
+    "- pi keeps the most recent part of the conversation verbatim. The spans below cover only what came *before* that. The retained verbatim conversation begins after the explicit boundary marker at the end of this checkpoint.",
   );
-  parts.push(guidance("- The full transcript before this point is kept in the session; use `context_lookup` to recover details (including thinking and tool outputs)."));
   parts.push("");
   parts.push(guidance(RECOVERY_INSTRUCTIONS));
   parts.push("");

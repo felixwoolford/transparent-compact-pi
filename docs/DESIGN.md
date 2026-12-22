@@ -4,7 +4,7 @@ This doc is entirely agent-maintained and intentionally highly detailed. For use
 
 # transparent-compact-pi design
 
-Maintenance reference for `0.16.1`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
+Maintenance reference for `0.16.2`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md) and [Filtering turns and retaining reads](FILTERING.md).
 Verify design claims against the code and behavior tests.
@@ -527,7 +527,7 @@ obsolete ones are removed from projected context, not raw history. Unrelated pro
 bases are never searched for reminder text to delete.
 
 The reminder's goal is to restore needed inputs, distinguish historical claims from evidence, check
-current files/Git when it matters, and avoid repeating completed actions. It asks for a reread
+current file contents when needed, and avoid repeating completed actions. It asks for a reread
 before overwriting an existing file with `write` unless the contents are in view, not before every
 small edit. Tests verify prompt delivery in their fixtures, not model compliance.
 

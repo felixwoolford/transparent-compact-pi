@@ -86,7 +86,6 @@ async function compact(ext, ctx, ids, kept, reason = "manual", fileOps) {
     "checkpoint metadata contains only the current session-backed contract");
   assert(!c.summary.includes("conversation.md"));
   assert(!c.summary.includes(ctx.cwd), "checkpoint does not disclose the transcript path");
-  assert(c.summary.includes("kept in the session; use `context_lookup`"));
   for (const tool of ["context_list_entries", "context_grep", "context_show_entry"]) {
     assert(!c.summary.includes(tool), "checkpoint does not advertise removed tools");
   }
@@ -98,8 +97,6 @@ async function compact(ext, ctx, ids, kept, reason = "manual", fileOps) {
   assert(c.summary.includes("user and assistant prose is kept verbatim, subject to budget trimming"));
   assert(c.summary.includes("Retained prose is a record of what was said, not verification of its claims."));
   assert(c.summary.includes("Thinking and most output are removed; selected output observations remain after →."));
-  assert(c.summary.includes("**Evidence boundary:** Tool stubs omit supporting details."));
-  assert(c.summary.lastIndexOf("**Evidence boundary:**") < c.summary.lastIndexOf("Conversation"), "closing evidence rule stays above the uncompacted tail");
   assert(!c.summary.includes("EARLIEST_TOOL_OUTPUT"));
   assert(!c.summary.includes("EARLIEST_THINKING"));
   const id = ctx.sessionManager.appendCompaction(c.summary, kept, c.tokensBefore, c.details, true);
@@ -293,7 +290,7 @@ async function capTests(ext, SessionManager, root, budget) {
   const d = manager.appendMessage(user(huge("D")));
   const tail2 = manager.appendMessage(user("Retained tail 2", epoch + 2000));
   const c2 = await compact(ext, ctx, [tail1, c, d], tail2);
-  const section = c2.summary.split("### Compacted conversation (oldest first)")[1].split("**Evidence boundary:**")[0];
+  const section = c2.summary.split("### Compacted conversation (oldest first)")[1].split("**Compacted checkpoint boundary:**")[0];
   // Measure capped content, not the instruction envelope. The size guard
   // includes a minimum 500-char line budget.
   assert(section.length <= budget + 400, `conversation section ${section.length}, budget ${budget}`);
@@ -482,8 +479,6 @@ async function main() {
     assert(!skillText.includes("re-read required project documents"));
     assert(!skillText.includes("Re-read any file you are about to modify"));
     assert(skillText.includes("reasoning at the time"));
-    assert(skillText.includes("## Independent exports"));
-    assert(skillText.includes("Pi provides `/export` for independent session exports"));
 
     console.log("== Three compactions retain raw thinking, arguments, and full output ==");
     const cwd = path.join(root, "project");
