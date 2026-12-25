@@ -51,7 +51,7 @@ import type { CheckpointRow } from "./lib/turn-reader.js";
 import { readCatalog, readRetentionState, selectedReads, renderRetainedReads, retainedReadOutputs, retainReadSpans, READ_RETENTION_ENTRY } from "./lib/read-retention.js";
 import type { ReadOutput, ReadRetention } from "./lib/read-retention.js";
 import { pickRetainedReads } from "./lib/read-retention-ui.js";
-import { CHECKPOINT_EXPLANATION, RECOVERY_HISTORY_NOTE, FIDELITY_EXPLANATION, fidelityMessages, fidelityReader, fidelitySpans, locateSlots, expandCheckpoint, frameCheckpoint,
+import { CHECKPOINT_EXPLANATION, SPAN_CLOSE, RECOVERY_HISTORY_NOTE, FIDELITY_EXPLANATION, fidelityMessages, fidelityReader, fidelitySpans, locateSlots, expandCheckpoint, frameCheckpoint,
   messageTokens, previewMessages, checkContextBudget, isExpandedCheckpoint, checkpointContextMessages, retainedTailMessages, estimateContext } from "./lib/turn-context.js";
 import type { ContextEstimate, NoticeTokens, TurnFidelities, TurnSelection, TurnSlot, TurnTextModes } from "./lib/turn-context.js";
 
@@ -506,7 +506,6 @@ async function summarizeMessages(messages: AgentMessage[], renderer: ToolRendere
 }
 
 const SECTION_HEADER = "### Compacted conversation (oldest first)";
-const SPAN_CLOSE = "</compacted-span>";
 const SPAN_TRIMMED_NOTE = "(trimmed for size — use context_lookup)";
 const SPAN_TRIMMED_ATTR = ' trimmed="true"';
 const BASE_CLOSE = "</compacted-base>";
@@ -576,6 +575,7 @@ function collectBaseAndSpans(branchEntries: SessionEntry[]): {
 interface FilterRevision {
   compactionId: string;
   summary: string;
+  spanBreaks?: number[];
   filteredTurnIds: string[];
   keptAsideTurnIds: string[];
   fullProseTurnIds?: string[];
@@ -686,13 +686,15 @@ function checkpointExpansionTargets(entries: SessionEntry[]): ExpansionTarget[] 
 function projectCheckpoint(messages: AgentMessage[], entries: SessionEntry[]): AgentMessage[] {
   const compaction = latestVerbatimCompaction(entries), revision = latestFilterRevision(entries);
   const fidelity = turnFidelities(entries);
-  if (!compaction || (!revision && !Object.keys(fidelity).length)) return messages;
-  const saved = revision?.data ?? compaction.details as { slots?: TurnSlot[] };
+  if (!compaction) return messages;
+  const saved = revision?.data ?? compaction.details as Pick<FilterRevision, "slots" | "spanBreaks">;
+  if (!revision && !saved.spanBreaks?.length && !Object.keys(fidelity).length) return messages;
   if (messages.some((message) => isExpandedCheckpoint(message, revision?.data.summary ?? compaction.summary))) return messages;
   // Expand only the active checkpoint using generated offsets, not historical
   // text patterns. Original records and the retained tail remain untouched.
   return messages.flatMap((message) => message.role === "compactionSummary"
-    ? expandCheckpoint(message, revision?.data.summary ?? message.summary, saved.slots ?? [], fidelity, entries, compaction.firstKeptEntryId)
+    ? expandCheckpoint(message, revision?.data.summary ?? message.summary, saved.slots ?? [], fidelity, entries, compaction.firstKeptEntryId,
+      revision || message.summary === compaction.summary ? saved.spanBreaks : undefined)
     : [message]);
 }
 
@@ -886,7 +888,7 @@ function contextNoticeTokens(messages: AgentMessage[], reminder: AgentMessage): 
 }
 
 function estimateCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext, opts: {
-  entries: SessionEntry[]; boundary: string; summary: string; slots: TurnSlot[]; fidelity: TurnFidelities; filtered: boolean;
+  entries: SessionEntry[]; boundary: string; summary: string; spanBreaks?: number[]; slots: TurnSlot[]; fidelity: TurnFidelities; filtered: boolean;
 }, withNotices = false): ContextEstimate {
   const { entries, boundary, summary, slots, fidelity, filtered } = opts;
   const active = new Set(pi.getActiveTools());
@@ -894,7 +896,7 @@ function estimateCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext, opts: {
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   const reminder: AgentMessage = { role: "custom", customType: REORIENT_MESSAGE, display: false, timestamp: 0,
     content: reorientationText(entries, filtered, Object.keys(fidelity).length > 0) };
-  const messages = checkpointContextMessages(summary, slots, fidelity, entries, boundary);
+  const messages = checkpointContextMessages(summary, slots, fidelity, entries, boundary, opts.spanBreaks);
   const system = normalizeContext({ systemPrompt: ctx.getSystemPrompt(), tools, messages: [] }).messages;
   const estimate = estimateContext([...system, ...frameCheckpoint(messages), reminder], ctx);
   return { ...estimate, ...(withNotices ? { noticeTokens: contextNoticeTokens(messages, reminder) } : {}) };
@@ -927,7 +929,7 @@ function buildMechanicalSummary(opts: {
   maxAssistantProseChars: number;
   notify: (msg: string) => void;
   capLimit?: number;
-}): { summary: string; capChange?: CapChange } {
+}): { summary: string; spanBreaks: number[]; capChange?: CapChange } {
   const guidance = (text: string) => recoveryText(opts.branchEntries, text);
   const { base, spans } = collectBaseAndSpans(opts.branchEntries);
   const fidelity = opts.fidelity ?? {};
@@ -1040,6 +1042,7 @@ function buildMechanicalSummary(opts: {
   parts.push("");
   if (base) parts.push(`${baseOpen}\n${base.summary.replace(/\n+$/, "")}\n${BASE_CLOSE}`);
   if (!base && !capped.lines.length) parts.push(guidance("(no user or assistant prose in these spans — use context_lookup)"));
+  const spanEnds = new Set<number>();
   capped.lines.forEach((lines, i) => {
     if (base || i) parts.push("");
     const s = allSpans[i], trimmed = capped.trimmed[i];
@@ -1052,6 +1055,7 @@ function buildMechanicalSummary(opts: {
       if (id) partOwners?.set(parts.length, id);
       parts.push(text);
     });
+    spanEnds.add(parts.length);
     parts.push(SPAN_CLOSE);
   });
   // The location dictionary stays above the LAST checkpoint line; everything
@@ -1063,11 +1067,19 @@ function buildMechanicalSummary(opts: {
   parts.push("");
   parts.push(closingLine);
 
+  // Each generated close is followed by a blank line. Keep both newlines with
+  // the span, so appending another span never changes the preceding message.
+  const spanBreaks: number[] = [];
+  let offset = 0;
+  parts.forEach((part, i) => {
+    offset += part.length + 1;
+    if (spanEnds.has(i)) spanBreaks.push(offset + 1);
+  });
   const summary = parts.join("\n");
   if (native.size && !opts.slots) throw new Error("Missing full-fidelity placement output.");
   opts.slots?.push(...locateSlots(summary, rendered.markers, fidelity));
   if (previewRows) parts.forEach((text, i) => previewRows.push({ text, turnId: partOwners?.get(i) }));
-  return { summary, capChange };
+  return { summary, spanBreaks, capChange };
 }
 
 // ============================================================================
@@ -1755,12 +1767,12 @@ export default function (pi: ExtensionAPI) {
           capLimit: resolveCapLimit(capMode, capBudget, ctx.model?.contextWindow),
         });
         const tailTokens = messageTokens(retainedTailMessages(entries, compaction.firstKeptEntryId));
-        const measure = (summary: string, placements: TurnSlot[], modes: TurnFidelities, pruned: Set<string>, shortened = false): ContextEstimate => ({
-          ...estimateCheckpoint(pi, ctx, { entries, boundary: compaction.firstKeptEntryId, summary, slots: placements, fidelity: modes, filtered: pruned.size > 0 }, true),
+        const measure = ({ summary, spanBreaks }: Pick<FilterRevision, "summary" | "spanBreaks">, placements: TurnSlot[], modes: TurnFidelities, pruned: Set<string>, shortened = false): ContextEstimate => ({
+          ...estimateCheckpoint(pi, ctx, { entries, boundary: compaction.firstKeptEntryId, summary, spanBreaks, slots: placements, fidelity: modes, filtered: pruned.size > 0 }, true),
           tailTokens, shortened,
         });
-        const saved = latestFilterRevision(entries)?.data ?? { summary: compaction.summary,
-          slots: (compaction.details as { slots?: TurnSlot[] }).slots };
+        const { slots: savedSlots, spanBreaks: savedBreaks } = compaction.details as Pick<FilterRevision, "slots" | "spanBreaks">;
+        const saved = latestFilterRevision(entries)?.data ?? { summary: compaction.summary, slots: savedSlots, spanBreaks: savedBreaks };
         let baseline: Promise<ContextEstimate | undefined> | undefined;
         const prepareDraft = (selection: TurnSelection) => {
           const pruned = new Set(previousExcluded), kept = new Set(previousKept), modes = { ...previousFidelity }, placements: TurnSlot[] = [];
@@ -1778,7 +1790,7 @@ export default function (pi: ExtensionAPI) {
           return rows;
         };
         const estimateSelection = async (selection: TurnSelection, checkpointPreview: boolean): Promise<ContextEstimate> => {
-          baseline ??= Promise.resolve().then(() => measure(saved.summary, saved.slots ?? [], previousFidelity, new Set(previousExcluded))).catch(() => undefined);
+          baseline ??= Promise.resolve().then(() => measure(saved, saved.slots ?? [], previousFidelity, new Set(previousExcluded))).catch(() => undefined);
           const cached = preview && preview.key === JSON.stringify(selection) ? preview : undefined;
           const draft = cached?.draft ?? prepareDraft(selection);
           const { pruned, modes, placements } = draft;
@@ -1787,9 +1799,9 @@ export default function (pi: ExtensionAPI) {
           // The checkpoint reader always shows a fresh rendering under today's
           // limits, even after undo or restoring the last changed turn.
           if (draft.unchanged && !checkpointPreview)
-            return { ...(original ?? measure(saved.summary, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
-          const { summary, capChange } = cached?.result ?? draft.render();
-          const estimated = measure(summary, placements, modes, pruned, capChange !== undefined);
+            return { ...(original ?? measure(saved, saved.slots ?? [], previousFidelity, pruned)), delta: original ? 0 : undefined };
+          const result = cached?.result ?? draft.render();
+          const estimated = measure(result, placements, modes, pruned, result.capChange !== undefined);
           return { ...estimated, delta: original ? estimated.tokens - original.tokens : undefined,
             noticeDelta: original?.noticeTokens && estimated.noticeTokens ? {
               pruning: (previousExcluded.length > 0) === (pruned.size > 0) ? 0 : estimated.noticeTokens.pruning - original.noticeTokens.pruning,
@@ -1813,16 +1825,16 @@ export default function (pi: ExtensionAPI) {
           ctx.ui.notify("No checkpoint context changes.", "info"); return;
         }
         const expansionTargets: ExpansionTarget[] = [];
-        const { summary, capChange } = renderCheckpoint(excluded, fidelity, fullProse, textModes, slots, false, expansionTargets);
+        const { summary, spanBreaks, capChange } = renderCheckpoint(excluded, fidelity, fullProse, textModes, slots, false, expansionTargets);
         if (fullProse.size || Object.keys(fidelity).length) checkContextBudget(estimateCheckpoint(pi, ctx, {
-          entries, boundary: compaction.firstKeptEntryId, summary, slots, fidelity, filtered: excluded.size > 0,
+          entries, boundary: compaction.firstKeptEntryId, summary, spanBreaks, slots, fidelity, filtered: excluded.size > 0,
         }), fullProse.size > 0);
         const current = ctx.sessionManager.getBranch();
         if (ctx.sessionManager.getSessionId() !== sessionId || latestVerbatimCompaction(current)?.id !== compaction.id ||
             latestFilterRevision(current)?.id !== revisionId || ctx.sessionManager.getLeafId() !== leafId || !ctx.isIdle() || ctx.hasPendingMessages()) {
           ctx.ui.notify("Session/checkpoint changed; filtering update cancelled.", "warning"); return;
         }
-        const revision: FilterRevision = { compactionId: compaction.id, summary, readRetention: retention, expansionTargets,
+        const revision: FilterRevision = { compactionId: compaction.id, summary, spanBreaks, readRetention: retention, expansionTargets,
           filteredTurnIds: [...excluded], keptAsideTurnIds: [...keptAsides],
           ...(Object.keys(textModes).length ? { textModes } : {}),
           ...(fullProse.size ? { fullProseTurnIds: [...fullProse] } : {}),
@@ -1975,7 +1987,7 @@ export default function (pi: ExtensionAPI) {
       }
       const filteredTurnIds = [...excluded];
       const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), branchEntries);
-      const { summary, capChange } = buildMechanicalSummary({
+      const { summary, spanBreaks, capChange } = buildMechanicalSummary({
         reason, // pi's raw reason, passed through unchanged
         branchEntries,
         now: nowIso,
@@ -1998,7 +2010,7 @@ export default function (pi: ExtensionAPI) {
       });
       if (signal?.aborted) return { cancel: true };
       if (fullProse.size || Object.keys(fidelity).length) checkContextBudget(estimateCheckpoint(pi, ctx, {
-        entries: branchEntries, boundary: preparation.firstKeptEntryId, summary, slots, fidelity, filtered: excluded.size > 0,
+        entries: branchEntries, boundary: preparation.firstKeptEntryId, summary, spanBreaks, slots, fidelity, filtered: excluded.size > 0,
       }), fullProse.size > 0);
 
       ctx.ui?.notify?.(
@@ -2018,7 +2030,7 @@ export default function (pi: ExtensionAPI) {
             modifiedFiles: canonicalModifiedFiles,
             readRetention: canonicalRetained,
             locations: renderer.locations.entries,
-            expansionTargets,
+            expansionTargets, spanBreaks,
             ...(filteredTurnIds.length ? { filteredTurnIds } : {}),
             ...(keptAsides.size ? { keptAsideTurnIds: [...keptAsides] } : {}),
             ...(Object.keys(textModes).length ? { textModes } : {}),

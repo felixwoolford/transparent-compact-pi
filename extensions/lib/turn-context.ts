@@ -21,6 +21,7 @@ export const FIDELITY_EXPLANATION = "Selected PROSE+TOOLS/FULL turns are inserte
 export const RECOVERY_HISTORY_NOTE = "Compaction hides earlier details from your current view. The original conversation history, including recorded tool outputs and your reasoning, is preserved in the session and can be retrieved.";
 export const CHECKPOINT_EXPLANATION = `**Compacted conversation follows.** The earlier part of this conversation has been compacted into the checkpoint below. This is not the full transcript. ${RECOVERY_HISTORY_NOTE}`;
 export const CHECKPOINT_MESSAGE = "transparent-compact:checkpoint";
+export const SPAN_CLOSE = "</compacted-span>";
 /** Raw user boundaries define whole turns, independent of context edits. */
 export function turnOwners(entries: SessionEntry[]): Map<string, string | null> {
   let owner: string | null = null;
@@ -140,22 +141,37 @@ export function isExpandedCheckpoint(message: AgentMessage, summary: string): bo
 }
 
 export function expandCheckpoint(message: Extract<AgentMessage, { role: "compactionSummary" }>, summary: string,
-  slots: TurnSlot[], fidelity: TurnFidelities, entries: SessionEntry[], boundary: string): AgentMessage[] {
-  if (!Object.keys(fidelity).length) return [{ ...message, summary }];
-  const groups = fidelityMessages(entries, fidelity, boundary), output: AgentMessage[] = [], seen = new Set<string>();
-  let from = 0, ending = "";
-  for (const slot of slots) {
+  slots: TurnSlot[], fidelity: TurnFidelities, entries: SessionEntry[], boundary: string, spanBreaks?: number[]): AgentMessage[] {
+  // Use only renderer-recorded offsets. Never discover boundaries by scanning quoted history.
+  // Legacy or stale metadata leaves the existing message layout intact.
+  const breaks = Array.isArray(spanBreaks) && spanBreaks.every((offset, i) =>
+    Number.isSafeInteger(offset) && offset > (spanBreaks[i - 1] ?? 0) && offset < summary.length &&
+    summary.endsWith(`${SPAN_CLOSE}\n\n`, offset)) ? spanBreaks : [];
+  const native = Object.keys(fidelity).length > 0;
+  const groups = native ? fidelityMessages(entries, fidelity, boundary) : new Map<string, AgentMessage[]>();
+  const output: AgentMessage[] = [], seen = new Set<string>();
+  let from = 0, ending = "", next = 0;
+  // Both span boundaries and native slots are relative to the frozen, unframed summary.
+  const emitUntil = (end: number, suffix = "") => {
+    while (next < breaks.length && breaks[next] < end) {
+      const offset = breaks[next++];
+      output.push({ ...message, summary: ending + summary.slice(from, offset) });
+      from = offset; ending = "";
+    }
+    output.push({ ...message, summary: ending + summary.slice(from, end) + suffix });
+  };
+  for (const slot of native ? slots : []) {
     if (!Number.isSafeInteger(slot.offset) || typeof slot.marker !== "string" || !slot.marker || slot.offset < from || summary.slice(slot.offset, slot.offset + slot.marker.length) !== slot.marker ||
         slot.mode !== fidelity[slot.turnId] || seen.has(slot.turnId) || !groups.has(slot.turnId))
       throw new Error("Full-fidelity checkpoint placements are inconsistent; revise turn modes before continuing.");
-    output.push({ ...message, summary: ending + summary.slice(from, slot.offset) + `\n[Full-fidelity turn ${slot.turnId}: ${MODE_LABELS[slot.mode]}]\n` });
+    emitUntil(slot.offset, `\n[Full-fidelity turn ${slot.turnId}: ${MODE_LABELS[slot.mode]}]\n`);
     // Request-local copies: later transforms must not mutate saved records.
     output.push(...groups.get(slot.turnId)!.map((item) => structuredClone(item)));
     ending = `\n[End full-fidelity turn ${slot.turnId}]\n`;
     seen.add(slot.turnId); from = slot.offset + slot.marker.length;
   }
   if (seen.size !== groups.size) throw new Error("Full-fidelity checkpoint has missing placements; revise turn modes before continuing.");
-  output.push({ ...message, summary: ending + summary.slice(from) });
+  emitUntil(summary.length);
   for (const item of output) if (item.role === "compactionSummary") expanded.set(item, summary);
   return output;
 }
@@ -227,10 +243,10 @@ export function retainedTailMessages(entries: SessionEntry[], boundary: string):
 }
 
 export function checkpointContextMessages(summary: string, slots: TurnSlot[], fidelity: TurnFidelities,
-  entries: SessionEntry[], boundary: string): AgentMessage[] {
+  entries: SessionEntry[], boundary: string, spanBreaks?: number[]): AgentMessage[] {
   const summaryMessage = { role: "compactionSummary" as const, summary, tokensBefore: 0, timestamp: 0 };
   const tail = retainedTailMessages(entries, boundary);
-  return [...expandCheckpoint(summaryMessage, summary, slots, fidelity, entries, boundary), ...tail];
+  return [...expandCheckpoint(summaryMessage, summary, slots, fidelity, entries, boundary, spanBreaks), ...tail];
 }
 
 /** UI-only, complete text/arguments/output preview; image bytes are identified,

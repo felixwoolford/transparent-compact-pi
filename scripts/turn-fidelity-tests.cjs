@@ -139,6 +139,9 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.equal(json.split("USER_TOOLS").length - 1, 1);
   assert.equal(json.split("OUTPUT_END").length - 1, 1, "no retained-startup-read duplicate");
   const position = (needle) => messages.findIndex((m) => JSON.stringify(m).includes(needle));
+  const fragments = messages.filter((m) => m.customType === "transparent-compact:checkpoint");
+  assert.equal(fragments.length, c.slots.length + c.spanBreaks.length + 1, "native slots and span breaks interleave without merging or duplicating fragments");
+  assert.equal(fragments.filter((m) => m.content.endsWith("</compacted-span>\n\n")).length, c.spanBreaks.length);
   assert(position("USER_TOOLS") < position("PROSE_BETWEEN_NATIVE_TURNS"));
   assert(position("PROSE_BETWEEN_NATIVE_TURNS") < position("USER_FULL"));
   assert(position("USER_FULL") < position("RECENT_UNCHANGED"));

@@ -73,6 +73,16 @@ Tool-renderer tests import the production modules directly; no Git history or
 alternate implementation is required. Parser tests verify the bundled build's
 provenance, syntax handling, and isolation from Pi's globals.
 
+### Optional llama.cpp comparison
+
+With an idle, single-slot llama-server and a loaded model supporting a 40K+ context, run
+`node test.cjs llama-cache MODEL [PORT]` (loopback only, default port 8080). This is **not**
+part of `npm test`. It sends synthetic checkpoints through Pi's OpenAI Chat Completions
+conversion and makes live requests that will displace cached prompts. It compares the same
+checkpoint with and without span boundaries, using short and roughly 20K-token tails. Only
+the first request after the next compaction measures cache reuse; the other questions probe
+model behaviour. Exact answers and timings are observations, not deterministic assertions.
+
 ### Rebuilding the bundled parser
 
 Ordinary extension development and tests need no Go installation. Only changes

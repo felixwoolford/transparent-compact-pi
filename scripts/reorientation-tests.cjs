@@ -97,7 +97,7 @@ module.exports = async function (h) {
   assert.equal(start(), undefined, "only one message per compaction on the current branch");
   const input = manager.buildSessionContext().messages;
   const output = project();
-  assert.deepEqual(output.filter((_, i) => !isRawCheckpoint(input[i])), input.filter((m) => !isRawCheckpoint(m)),
+  assert.deepEqual(output.filter((m) => m.customType !== "transparent-compact:checkpoint"), input.filter((m) => !isRawCheckpoint(m)),
     "framing changes only the active checkpoint, not the retained messages");
   const reminder = reminders(output)[0];
   assert.equal(reminders(output).length, 1);
@@ -277,8 +277,10 @@ async function runtimeTests(h) {
       assert(keptTokens >= 18000 && keptTokens <= 22000, `expected ~20k tokens retained, got ${keptTokens}`);
       const request = requests[startsCompacted ? 0 : 1];
       const [title, intro, ...body] = c.summary.split("\n");
-      const checkpoint = request.messages.find((m) => m.role === "user" && m.content[0]?.text?.includes(title));
-      assert.equal(checkpoint?.content[0].text, `${intro}\n\n<compacted-checkpoint>\n${[title, ...body].join("\n")}\n</compacted-checkpoint>`,
+      const begin = request.messages.findIndex((m) => m.role === "user" && m.content[0]?.text?.includes(title));
+      const checkpoint = request.messages.slice(begin, begin + 2);
+      assert(checkpoint.every((m) => m.role === "user") && checkpoint[0].content[0].text.endsWith("</compacted-span>\n\n"));
+      assert.equal(checkpoint.map((m) => m.content[0].text).join(""), `${intro}\n\n<compacted-checkpoint>\n${[title, ...body].join("\n")}\n</compacted-checkpoint>`,
         "the model receives the intact checkpoint body with TC's own framing and no extra Pi framing");
       assert(JSON.stringify(request.messages).includes("state=ready signature=engine-20-41"));
       assert.equal(count(JSON.stringify(request), fixture.token), retain ? 1 : 0,

@@ -63,7 +63,8 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     return extension.handlers.context_with_system({ messages }, { ...ctx, sessionManager: session })?.messages ?? messages;
   };
   const isCheckpoint = (m) => m.role === "custom" && m.customType === "transparent-compact:checkpoint";
-  const summary = () => project().filter(isCheckpoint).map((m) => m.content).join("\n");
+  const checkpointText = (messages) => messages.filter(isCheckpoint).map((m) => m.content).join("");
+  const summary = () => checkpointText(project());
   const command = ext.commands["filter-turns"];
   let unexpectedPickerCalls = 0;
   const noPicker = () => { unexpectedPickerCalls++; throw new Error("picker must not open"); };
@@ -203,9 +204,11 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const reopened = SessionManager.open(file), resumed = load(factory, { current: reopened });
   assert.equal(reopened.getLabel(beforeRestore.id), manager.getLabel(beforeRestore.id));
   reopened.branch(beforeRestore.id);
-  assert.equal(project(resumed, reopened).find(isCheckpoint).content, priorProjection);
+  const resumedMessages = project(resumed, reopened);
+  assert.equal(resumedMessages.filter(isCheckpoint).length, 3, "resume preserves both revised spans and the separate footer");
+  assert.equal(checkpointText(resumedMessages), priorProjection);
   reopened.branch(later.id);
-  assert(project(resumed, reopened).find(isCheckpoint).content.includes("LOW_VALUE_STARTUP_OUTPUT"));
+  assert(checkpointText(project(resumed, reopened)).includes("LOW_VALUE_STARTUP_OUTPUT"));
   const recovered = await searchTool(resumed, { ...ctx, sessionManager: reopened }, "show_entry", { id: read });
   assert(JSON.stringify(recovered).includes("LOW_VALUE_STARTUP_OUTPUT"));
   manager.branch(older.id); assert(!ext.handlers.before_agent_start({}, ctx).message.content.includes(FILTER_EXPLANATION));
@@ -250,7 +253,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const textFile = path.join(root, "text-only-session.jsonl");
   saveSession(manager, textFile);
   const reopenedText = SessionManager.open(textFile), resumedText = load(factory, { current: reopenedText });
-  assert.equal(project(resumedText, reopenedText).find(isCheckpoint).content, summary());
+  assert.equal(checkpointText(project(resumedText, reopenedText)), summary());
   await edit(["enter", "enter"]);
   assert.equal(manager.getLeafId(), textCheckpoint.id, "reopening the picker does not reset a saved text mode");
   await edit(["f", "f", "enter", "enter"]);
@@ -278,7 +281,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   const baselineProse = await saveProseCheckpoint([longUser, assistantOnly, longAssistant, proseResult, short], proseTail);
   const proseSummary = (extension = proseExt, session = proseManager) => {
     const messages = session.buildSessionContext().messages;
-    return extension.handlers.context_with_system({ messages }, { ...proseCtx, sessionManager: session }).messages.find(isCheckpoint).content;
+    return checkpointText(extension.handlers.context_with_system({ messages }, { ...proseCtx, sessionManager: session }).messages);
   };
   assert(!proseSummary().includes("USER_END") && !proseSummary().includes("ASSISTANT_END"));
   await edit([(screen) => {

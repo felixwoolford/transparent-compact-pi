@@ -497,6 +497,17 @@ converts summary fragments into hidden `transparent-compact:checkpoint` custom m
 converts to user-role content without its ordinary summary wrapper. The recognized generated
 explanation moves outside a single tag pair spanning all fragments and inserted native messages.
 
+New compactions and filter revisions store `spanBreaks`: UTF-16 offsets in their own frozen
+summary immediately after each generated span and its two following newlines. `expandCheckpoint`
+uses these offsets alongside native slots. The intro and any opaque base stay with span 1;
+each subsequent span starts a new user message, as does the changing dictionary/boundary suffix.
+Concatenated content is unchanged. Never infer offsets from tags in historical text. Absent or
+invalid offsets retain the older layout, including any native replay. No migration is required.
+
+These message starts give llama.cpp opportunities to save reusable prompt state. Reuse depends
+on the model, rendered template, checkpoint spacing and retention, and the exact token prefix.
+Trimming, filtering, changed notices or refreshed reads can still invalidate earlier spans.
+
 The conversation portion of a normal first request after compaction looks like this:
 
 ```text
