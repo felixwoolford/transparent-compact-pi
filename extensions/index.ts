@@ -10,7 +10,7 @@
  * Preferences: transparentCompact in Pi settings.json (read via pi.getSettings()).
  * Optional environment overrides:
  *   MECH_COMPACT_MAX_SUMMARY_CHARS    initial character budget override (takes precedence over percent)
- *   MECH_COMPACT_MAX_SUMMARY_PERCENT  initial percentage of model context (default 25; >0, <=100)
+ *   MECH_COMPACT_MAX_SUMMARY_PERCENT  percentage override for the automatic cap (>0, <=100)
  *   MECH_COMPACT_LOOKUP_MODEL         "provider/modelId" for the lookup subagent
  *   MECH_COMPACT_LOOKUP_TURNS         max substantive search turns (default 25).
  *                                    Valid continuation-only turns are exempt;
@@ -36,7 +36,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegi
 import { capSpans, isProseLine, labelOpaqueToolRows, limitProseLines, renderToolLine, renderToolStub,
   validatedToolLines, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
-import { capBudgetText, legacySummarySelected, sessionPreferences } from "./lib/config.js";
+import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, estimatedChars, estimatedTextTokens, legacySummarySelected, sessionPreferences } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
 import { registerSettingsMenu } from "./lib/settings-menu.js";
 import { displayedCustomText, expandTargets, expansionDigest, formatExpansionResult, pairedToolResults } from "./lib/context-expansion.js";
@@ -74,19 +74,11 @@ const cfg = {
 // Cap policy is session/branch state.
 interface CapSettings { mode: CapMode; budget: CapBudget }
 
-function capBudgetChars(budget: CapBudget, contextWindow?: number): number | undefined {
-  if (budget.unit === "chars") return budget.value;
-  if (budget.unit === "tokens") return budget.value * 4;
-  if (!contextWindow || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return;
-  const tokens = Math.max(1, Math.floor(contextWindow * budget.value / 100));
-  return tokens <= Number.MAX_SAFE_INTEGER / 4 ? tokens * 4 : undefined;
-}
-
 export function capDescription(state: CapSettings, contextWindow?: number): string {
   const chars = capBudgetChars(state.budget, contextWindow);
   const resolved = chars === undefined ? "model context window unavailable" : state.budget.unit === "chars"
     ? `${chars.toLocaleString()} chars`
-    : `${(chars / 4).toLocaleString()} estimated tokens at 4 chars/token; ${chars.toLocaleString()} chars`;
+    : `${estimatedTextTokens(chars).toLocaleString()} estimated tokens at ${CHARS_PER_TOKEN} chars/token; ${chars.toLocaleString()} chars`;
   return `Verbatim compaction cap: ${state.mode}; budget ${capBudgetText(state.budget)} (${resolved}).`;
 }
 
@@ -94,7 +86,7 @@ function resolveCapLimit(mode: CapMode, budget: CapBudget, contextWindow?: numbe
   if (mode === "off") return undefined;
   const limit = capBudgetChars(budget, contextWindow);
   if (limit === undefined)
-    throw new Error("Cannot resolve the percentage cap without the model's context window. Choose a c/t budget or turn the cap off in /compact-settings.");
+    throw new Error("Cannot resolve the checkpoint cap without the model's context window. Choose a c/t budget or turn the cap off in /compact-settings.");
   return limit;
 }
 
@@ -941,7 +933,7 @@ function buildMechanicalSummary(opts: {
   const fidelity = opts.fidelity ?? {};
   const native = Object.keys(fidelity).length ? fidelityMessages(opts.branchEntries, fidelity, opts.firstKeptEntryId!) : new Map<string, AgentMessage[]>();
   const nativeMessages = [...native.values()].flat();
-  const nativeChars = messageTokens(nativeMessages) * 4;
+  const nativeChars = estimatedChars(messageTokens(nativeMessages));
   const excluded = new Set(opts.filteredTurnIds);
   const retained = retainedReadOutputs(readCatalog(opts.branchEntries, opts.cwd), opts.readRetention,
     opts.branchEntries, opts.firstKeptEntryId, fidelity, opts.textModes);

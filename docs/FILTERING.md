@@ -192,7 +192,7 @@ at those positions when preparing the model request. Use `e` to inspect the turn
 | `v` | Measure whole lines, **not** a range of turns. Move or search to extend. `v` or Esc clears the mark. |
 
 Try `g` → `v` → `G` to measure the entire checkpoint. Counts include actual line
-breaks, not terminal wrapping. The estimate uses four characters per token and
+breaks, not terminal wrapping. The estimate uses 3.5 characters per token and
 covers only the selected text. Clear the mark before editing.
 
 For the **saved** text rather than a fresh draft, use `/export-checkpoint [path]`.

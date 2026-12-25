@@ -40,7 +40,21 @@ Once loaded, the extension handles Pi's automatic compactions. To compact manual
 /compact
 ```
 
-No additional setup is required. The agent can autonomously recover missing details from session history as needed.
+No additional setup is necessary. The agent can autonomously recover missing details from session history as needed.
+
+### Optional: Reduce Pi reserveTokens
+
+Optionally, I recommend one change to Pi's global settings in `~/.pi/agent/settings.json` - reduce `compaction.reserveTokens` to **8192** from the default 16384. Since no model summary is written, there is less need for a reserve. This lets you use more of the context window before automatic compaction, but still leaves some space for long replies to overflow the reserve without being cut off:
+
+```json
+{
+  "compaction": {
+    "reserveTokens": 8192
+  }
+}
+```
+
+### Manual compaction
 
 I find that compaction with this method is so fast and disrupts the agent's behaviour so little that it is beneficial to use manual compaction much more aggressively than with the default model summary -- whenever there is a natural break in the task rather than when the context is reaching the window limit. This keeps the agent's context lean and focussed on the current task. I recommend experimenting to find what compaction strategies best suit your work style.
 
@@ -103,15 +117,17 @@ Press **Enter** again to confirm, or **Esc** to go back or cancel. Session choic
 
 ### Checkpoint size cap
 
-The default checkpoint cap is an estimated **25% of the model's context window**. Choose a mode in `/compact-settings`:
+The default checkpoint cap (`auto`) is **20% of the model's context window** for windows up to 128,000 tokens. The share rises linearly to **25%** at 256,000 tokens and stays at 25% for larger windows, up to a maximum of **125,000 estimated tokens**.
+
+Choose a mode in `/compact-settings`:
 
 - **warn** (default): apply the cap and report any shortening after saving the checkpoint.
 - **on:** apply the cap silently.
 - **off:** disable cap-based trimming.
 
-Enter a budget such as `25%`, `20000t` for estimated tokens, or `80000c` for characters.
+Enter `auto` for the default or override it with a budget such as `25%`, `20000t` for estimated tokens, or `80000c` for characters. Token estimates use 3.5 characters per token.
 
-Trimming progressively reduces tool stubs before truncating assistant prose and, finally, user prose. Some content, including retained reads, is not trimmed. The cap applies only to the compacted checkpoint, not the whole model context; disabling it can leave too much context for the model.
+Trimming progressively reduces tool stubs before truncating assistant prose and, finally, user prose. Some content, including retained reads, is not trimmed. The budget covers only the checkpoint. Pi keeps the most recent messages verbatim in a separate tail, which counts toward the model's context window but not toward the checkpoint budget. Disabling the cap can leave too much context for the model.
 
 ### Lookup and recovery
 
@@ -125,21 +141,12 @@ Choose recovery mode before the first compaction. Once direct recovery is enable
 
 ### Settings files
 
-If you save globally or locally the settings save to Pi's `~/.pi/agent/settings.json` or `.pi/settings.json`, e.g.:
-
-```json
-{
-  "transparentCompact": {
-    "maxSummaryPercent": 30,
-    "lookupMaxCalls": 5
-  }
-}
-```
+Pi reads global settings from `~/.pi/agent/settings.json` and project settings from `.pi/settings.json`.
 
 | Key | Default | Values or purpose |
 | --- | --- | --- |
 | `capMode` | `"warn"` | `"warn"`, `"on"` or `"off"` |
-| `maxSummaryPercent` | `25` | Cap as a percentage of the model's context window |
+| `maxSummaryPercent` | Unset | Fixed percentage of the model's context window. Leave this and `maxSummaryChars` unset for `auto`. |
 | `maxSummaryChars` | Unset | Fixed character cap; takes precedence over the percentage |
 | `maxUserPromptChars` | `4000` | **User prompt limit**: characters kept per prompt in the compacted checkpoint. `0` disables this limit. |
 | `maxAssistantProseChars` | `8000` | **Assistant prose limit**: characters of prose kept per assistant message in the compacted checkpoint. `0` disables this limit. |

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.16.3
+
+- The default checkpoint budget (`auto`) is 20% for context windows up to
+  128,000 tokens. The share rises linearly to 25% at 256,000 tokens (a budget
+  of 64,000 tokens). The budget stays at 25% until it reaches the ceiling of
+  125,000 estimated tokens for context windows of 500,000 tokens or more.
+  Explicit budgets override both the percentage and the ceiling.
+- Checkpoint budgets, previews and context estimates use 3.5 characters per token,
+  down from 4. This matches [Pi 1.1.0’s update](https://github.com/earendil-works/pi/issues/10497)
+  to how it estimates input when calculating output limits. A 25% token cap
+  therefore allows fewer characters than before.
+- The README recommends setting Pi's `compaction.reserveTokens` to `8192`.
+  The extension leaves Pi's settings unchanged.
+
 ## 0.16.2
 
 - Relaxed overly prescriptive sections of the agent-facing guidance.

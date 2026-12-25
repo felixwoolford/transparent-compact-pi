@@ -54,8 +54,11 @@ async function main() {
     const extensionPaths = resources.extensions.filter((r) => r.enabled).map((r) => r.path);
     const skillPaths = resources.skills.filter((r) => r.enabled).map((r) => r.path);
     assert.deepEqual(extensionPaths, [path.join(root, "extensions", "index.ts")], "Pi discovers exactly the intended extension");
-    assert.equal(resources.extensions.find((r) => r.enabled).metadata.changelogPath, undefined,
-      "Pi does not register the package changelog for update notices");
+    // PI_PACKAGE_DIR can point to a host predating extension update notices (Pi 1.5).
+    const [major, minor] = JSON.parse(fs.readFileSync(path.join(piRoot, "package.json"), "utf8")).version.split(".").map(Number);
+    const changelog = major > 1 || (major === 1 && minor >= 5) ? path.join(root, "CHANGELOG.md") : undefined;
+    assert.equal(resources.extensions.find((r) => r.enabled).metadata.changelogPath, changelog,
+      "Pi 1.5+ discovers the packaged changelog for update notices");
     // Exercise Pi's real formatter without starting a TUI or model session.
     const display = Object.create(InteractiveMode.prototype);
     assert.equal(display.getCompactExtensionLabel(extensionPaths[0], {

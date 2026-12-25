@@ -1,7 +1,11 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
+export const CHARS_PER_TOKEN = 3.5;
+export const estimatedTextTokens = (chars: number) => Math.ceil(chars / CHARS_PER_TOKEN);
+export const estimatedChars = (tokens: number) => Math.floor(tokens * CHARS_PER_TOKEN);
+
 /** Persistent preferences come from Pi's effective settings. */
-export interface CapBudget { unit: "chars" | "tokens" | "percent"; value: number }
+export type CapBudget = { unit: "auto"; value?: never } | { unit: "chars" | "tokens" | "percent"; value: number };
 export type CapMode = "on" | "off" | "warn";
 export interface Preferences {
   capMode: CapMode;
@@ -15,7 +19,7 @@ export interface Preferences {
 }
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   capMode: "warn",
-  capBudget: { unit: "percent", value: 25 },
+  capBudget: { unit: "auto" },
   maxUserPromptChars: 4000,
   maxAssistantProseChars: 8000,
   lookupModel: "",
@@ -38,17 +42,33 @@ export const PREFERENCE_KEYS: PreferenceKey[] = ["capMode", "capBudget", "maxUse
 export function validCapBudget(value: unknown): value is CapBudget {
   if (!value || typeof value !== "object") return false;
   const { unit, value: n } = value as CapBudget;
+  if (unit === "auto") return n === undefined;
   if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return false;
   if (unit === "percent") return n <= 100;
-  return Number.isSafeInteger(n) && (unit === "chars" || (unit === "tokens" && n <= Number.MAX_SAFE_INTEGER / 4));
+  return Number.isSafeInteger(n) && (unit === "chars" || (unit === "tokens" && Number.isSafeInteger(estimatedChars(n))));
 }
+
+/** Resolve at use time so a model switch never freezes the automatic budget. */
+export function capBudgetChars(budget: CapBudget, contextWindow?: number): number | undefined {
+  if (budget.unit === "chars") return budget.value;
+  if (budget.unit === "tokens") return estimatedChars(budget.value);
+  if (!contextWindow || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return;
+  const ramp = Math.min(1, Math.max(0, (contextWindow - 128_000) / 128_000));
+  const percent = budget.unit === "auto" ? 20 + 5 * ramp : budget.value;
+  const tokens = Math.max(1, Math.floor(contextWindow * percent / 100));
+  const chars = estimatedChars(budget.unit === "auto" ? Math.min(tokens, 125_000) : tokens);
+  return Number.isSafeInteger(chars) ? chars : undefined;
+}
+
 export function parseCapBudget(text: string): CapBudget | undefined {
+  if (text.trim() === "auto") return { unit: "auto" };
   const match = /^(\d+(?:\.\d+)?)(c|t|%)$/.exec(text.trim());
   if (!match) return;
   const budget: CapBudget = { value: Number(match[1]), unit: match[2] === "c" ? "chars" : match[2] === "t" ? "tokens" : "percent" };
   return validCapBudget(budget) ? budget : undefined;
 }
 export function capBudgetText(budget: CapBudget): string {
+  if (budget.unit === "auto") return "auto";
   return `${budget.value}${budget.unit === "chars" ? "c" : budget.unit === "tokens" ? "t" : "%"}`;
 }
 export function validPreference(key: PreferenceKey, value: unknown): boolean {
@@ -105,11 +125,13 @@ export function resolveConfig(settings: unknown, env: Record<string, string | un
   };
   // Invalid or empty overrides are ignored, just like invalid file values.
   const chars = integer(envNumber("MECH_COMPACT_MAX_SUMMARY_CHARS"), 1) ?? integer(config.maxSummaryChars, 1);
-  const percentage = percent(envNumber("MECH_COMPACT_MAX_SUMMARY_PERCENT")) ?? percent(config.maxSummaryPercent) ?? DEFAULT_PREFERENCES.capBudget.value;
+  const percentage = percent(envNumber("MECH_COMPACT_MAX_SUMMARY_PERCENT")) ?? percent(config.maxSummaryPercent);
+  // Resolve each key's precedence first; a fixed character cap wins over a percentage.
+  const defaultCapBudget: CapBudget = chars !== undefined ? { unit: "chars", value: chars }
+    : percentage !== undefined ? { unit: "percent", value: percentage } : DEFAULT_PREFERENCES.capBudget;
   const direct = nonempty(env.MECH_COMPACT_MAIN_AGENT_LOOKUP);
   return {
-    // Resolve each key's precedence first; a fixed character cap wins over a percentage.
-    defaultCapBudget: (chars === undefined ? { unit: "percent", value: percentage } : { unit: "chars", value: chars }) as CapBudget,
+    defaultCapBudget,
     lookupTurns: integer(envNumber("MECH_COMPACT_LOOKUP_TURNS"), 1) ?? integer(config.lookupTurns, 1) ?? DEFAULT_PREFERENCES.lookupTurns,
     lookupMaxCalls: integer(envNumber("MECH_COMPACT_LOOKUP_MAX_CALLS"), 0) ?? integer(config.lookupMaxCalls, 0) ?? DEFAULT_PREFERENCES.lookupMaxCalls,
     lookupModel: nonempty(env.MECH_COMPACT_LOOKUP_MODEL) ?? nonempty(config.lookupModel),

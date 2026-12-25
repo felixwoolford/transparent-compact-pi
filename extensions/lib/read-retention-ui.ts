@@ -1,5 +1,6 @@
 import { Input, Key, matchesKey, sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { estimatedTextTokens } from "./config.js";
 import { episodeCoverage, readMode, selectedEpisode } from "./read-retention.js";
 import type { ReadFile, ReadMode, ReadRetention } from "./read-retention.js";
 import { displayText, foldCase, literalMatches } from "./turn-browser.js";
@@ -93,7 +94,7 @@ export async function pickRetainedReads(ctx: ExtensionContext, files: ReadFile[]
         };
         const kept = selected(), total = kept.reduce((n, f) => n + chars(f), 0);
         const header = [theme.fg("accent", theme.bold(`Read retention · ${preview?.review ? "Review" : preview ? "Output preview" : "Select"}`)),
-          theme.fg("muted", `${kept.length} file${kept.length === 1 ? "" : "s"} · ${total.toLocaleString()} output chars (~${Math.ceil(total / 4).toLocaleString()} tokens); tail/native duplicates omitted`),
+          theme.fg("muted", `${kept.length} file${kept.length === 1 ? "" : "s"} · ${total.toLocaleString()} output chars (~${estimatedTextTokens(total).toLocaleString()} tokens); tail/native duplicates omitted`),
           theme.fg("muted", preview ? "Historical outputs; text-only turn modes hide retained copies." : `Order: ${latestOrder ? "latest" : "first"} read ascending · OFF / FIRST / LATEST`), ""];
         const body: string[] = [];
         const paths = search ? pending : confirmed;

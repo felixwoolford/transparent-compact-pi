@@ -5,7 +5,7 @@ const path = require("node:path");
 
 module.exports = async function configTests(h) {
   const { jiti, factory, load, SessionManager, root, makeContext, user, assistant, text, toolText, capControl } = h;
-  const { resolveConfig, legacySummarySelected, SETTINGS_ENTRY } = await jiti.import(path.join(__dirname, "../extensions/lib/config.ts"));
+  const { capBudgetChars, resolveConfig, legacySummarySelected, SETTINGS_ENTRY } = await jiti.import(path.join(__dirname, "../extensions/lib/config.ts"));
   const { SettingsManager } = await jiti.import("@earendil-works/pi-coding-agent");
   const keys = ["MECH_COMPACT_MAX_SUMMARY_PERCENT", "MECH_COMPACT_MAX_SUMMARY_CHARS", "MECH_COMPACT_LOOKUP_MODEL",
     "MECH_COMPACT_LOOKUP_TURNS", "MECH_COMPACT_LOOKUP_MAX_CALLS", "MECH_COMPACT_MAIN_AGENT_LOOKUP", "MECH_COMPACT_LOOKUP_SESSION_FILE"];
@@ -14,9 +14,18 @@ module.exports = async function configTests(h) {
   const resolve = (config, env = {}) => resolveConfig({ transparentCompact: config }, env);
   try {
     console.log("== Configuration: defaults, validation, and all six environment overrides ==");
-    const defaults = { defaultCapBudget: { unit: "percent", value: 25 }, lookupTurns: 25, lookupMaxCalls: 3,
+    const defaults = { defaultCapBudget: { unit: "auto" }, lookupTurns: 25, lookupMaxCalls: 3,
       lookupModel: undefined, mainAgentLookup: false };
     assert.deepEqual(resolve({}), defaults);
+    const auto = resolve({}).defaultCapBudget;
+    for (const [window, tokens] of [[64000, 12800], [128000, 25600], [192000, 43200], [256000, 64000],
+      [384000, 96000], [500000, 125000], [1000000, 125000]]) {
+      assert.equal(capBudgetChars(auto, window), tokens * 3.5, `automatic cap at ${window}`);
+    }
+    assert.equal(capBudgetChars(auto), undefined);
+    assert.equal(capBudgetChars(resolve({ maxSummaryPercent: 25 }).defaultCapBudget, 1000000), 875000,
+      "an explicit 25% has no automatic ceiling");
+    assert.equal(capBudgetChars({ unit: "tokens", value: 17 }), 59, "token budgets round down to whole characters");
     for (const invalid of [undefined, null, false, 42, "bad", []]) {
       assert.deepEqual(resolveConfig(invalid, {}), defaults);
       assert.deepEqual(resolve(invalid), defaults);

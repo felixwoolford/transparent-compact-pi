@@ -26,7 +26,7 @@ module.exports = async function ({ jiti, piRoot }) {
     ...Array.from({ length: 20 }, (_, i) => {
       const label = `[User]: Historical task ${i}`;
       // Put the first two rows immediately on either side of the compact-format cutoff.
-      return { id: `history-${i}`, label, lines: [i < 2 ? label.padEnd((9999 + i) * 4 - 1, "x") : label] };
+      return { id: `history-${i}`, label, lines: [i < 2 ? label.padEnd(Math.floor((9999 + i) * 3.5) - 1, "x") : label] };
     }),
   ];
   const original = JSON.stringify(turns);
@@ -429,7 +429,7 @@ module.exports = async function ({ jiti, piRoot }) {
   await run(async ({ screen, render, estimates }) => {
     const size = (from, to) => {
       const chars = measured.slice(from - 1, to).join("\n").length;
-      return `${chars} chars · ~${Math.ceil(chars / 4)} tokens`;
+      return `${chars} chars · ~${Math.ceil(chars / 3.5)} tokens`;
     };
     const highlights = (width) => render(width).filter((line) => line.includes(activeTheme.getBgAnsi("searchMatchBg"))).map(plain);
     const checkpoint = screen("c", "g");

@@ -16,8 +16,8 @@ for (const args of [
   ["test.cjs", "capdefault"],
   ...[
     ["30", "30%"], ["12.5", "12.5%"], ["100", "100%"],
-    ["0", "25%"], ["-1", "25%"], ["100.1", "25%"],
-    ["not-a-number", "25%"], ["Infinity", "25%"], ["25%", "25%"],
+    ["0", "auto"], ["-1", "auto"], ["100.1", "auto"],
+    ["not-a-number", "auto"], ["Infinity", "auto"], ["25%", "auto"],
     ["30", "80000c", "80000"],
   ].map((args) => ["test.cjs", "capenv", ...args]),
   ...[

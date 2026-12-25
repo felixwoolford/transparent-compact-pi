@@ -4,7 +4,7 @@ This doc is entirely agent-maintained and intentionally highly detailed. For use
 
 # transparent-compact-pi design
 
-Maintenance reference for `0.16.2`. [`package.json`](../package.json) pins Pi `1.1.0` for tests
+Maintenance reference for `0.16.3`. [`package.json`](../package.json) pins Pi `1.11.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md) and [Filtering turns and retaining reads](FILTERING.md).
 Verify design claims against the code and behavior tests.
@@ -290,7 +290,7 @@ keeps the jump, and Esc restores the prior position and search. `n`/`N` repeat w
 preview. Pruning or restoring a turn refreshes the matches without moving to a different hit.
 
 `v` marks an inclusive range of those physical lines for measurement only. The divider shows
-UTF-16 characters and estimated tokens (four characters per token, rounded up). Cumulative
+UTF-16 characters and estimated tokens (3.5 characters per token, rounded up). Cumulative
 line ends count the original text, including intervening newlines, carriage returns and hidden
 terminal controls, but not display wrapping, padding or tab expansion.
 Search and navigation move the endpoint. Prune and restore are disabled until `v` or Esc
@@ -423,11 +423,13 @@ unless specified otherwise.
   limits keep up to that much content plus the role label and a truncation marker. Zero disables
   that limit. This stage still runs with the aggregate cap off, and does not set `trimmed="true"`.
 - **Aggregate cap** (`on`, `warn`, `off`) targets the conversation portion, not the whole saved
-  text or request. A budget can be characters (`c`), estimated tokens (`t`, four chars each) or a
-  percentage of the model window. An active percentage without a resolvable window cancels the
-  build. Fixed overhead includes the base, span framing and annotations, boundary, and estimated
-  native cost. The remaining row budget has a 500-character floor. The surviving location table
-  costs space too.
+  text or request. The `auto` budget uses 20% through 128,000 tokens, rises linearly to 25%
+  at 256,000 and stays at 25% up to a maximum budget of 125,000 tokens. Explicit character
+  (`c`), token (`t`) and percentage budgets bypass that ceiling. Window-based budgets round
+  down to whole tokens, then token budgets round down to whole characters at 3.5 chars/token.
+  An active window-based budget without a resolvable window cancels the build. Fixed overhead
+  includes the base, span framing and annotations, boundary, and estimated native cost. The
+  remaining row budget has a 500-character floor. The surviving location table costs space too.
 
 Stored version-2 tool records must round-trip to their canonical row before remapping. The pure
 `capSpans` renderer checks its inputs independently. It neither parses opaque tool text for
@@ -462,7 +464,8 @@ review measure the saved context. The live checkpoint view always measures its o
 under current settings, including any shortening, against that same saved baseline. The two
 readouts are cached separately until an edit. Estimation is local and read-only.
 
-Input, net delta and reserve-aware headroom are Pi estimates, not provider counts. Changes to
+Input, net delta and reserve-aware headroom use Pi's message estimates rescaled from 4 to 3.5
+characters per token, plus eight framing tokens per message, not provider counts. Changes to
 pruning/fidelity guidance can show as `scaffolding`, measured by removing generated notices in a
 counterfactual estimate without touching quoted history. That cost is already in the total. A
 first prune can increase context size. Async estimates are coalesced, retain the last completed
@@ -635,7 +638,7 @@ participate. The direct-recovery lock is separate.
 | Preference under `transparentCompact` | Default | Environment suffix after `MECH_COMPACT_` |
 |---|---|---|
 | `capMode` | `warn` | — |
-| `maxSummaryChars` / `maxSummaryPercent` | 25% of the model window | `MAX_SUMMARY_CHARS` / `MAX_SUMMARY_PERCENT` |
+| `maxSummaryChars` / `maxSummaryPercent` | Automatic window-based cap | `MAX_SUMMARY_CHARS` / `MAX_SUMMARY_PERCENT` |
 | `maxUserPromptChars` / `maxAssistantProseChars` | 4,000 / 8,000; zero disables the respective limit | — |
 | `lookupModel` | Session model | `LOOKUP_MODEL` |
 | `lookupTurns` / `lookupMaxCalls` | 25 / 3 | `LOOKUP_TURNS` / `LOOKUP_MAX_CALLS` |

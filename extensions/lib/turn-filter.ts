@@ -1,4 +1,5 @@
 import { Input, matchesKey, Key, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { CHARS_PER_TOKEN, estimatedTextTokens } from "./config.js";
 import { displayText, singleLine, TurnBrowser, turnProjection, turnSearch } from "./turn-browser.js";
 import type { Interval, SearchHit, TurnHistory } from "./turn-browser.js";
 import { CheckpointReader, inspectionSource, TurnReader } from "./turn-reader.js";
@@ -129,7 +130,6 @@ export async function pickFilteredTurns(ctx: ExtensionContext, choices: FilterTu
       ? turn.lines.filter((line) => keepsText(line, mode)) : turn.lines;
     // Compacted modes share a checkpoint message, so do not add framing per turn.
     // The whole-context estimate applies the cap.
-    const estimatedTextTokens = (chars: number) => Math.ceil(chars / 4);
     const textTokens = (lines: string[]) => estimatedTextTokens(lines.reduce((chars, line) => chars + line.length + 1, 0));
     const proseTokens = new Map(turns.map((turn) => [turn.id, textTokens(turn.lines)]));
     const tokenCount = (turn: FilterTurn, mode: TurnMode) => {
@@ -652,7 +652,7 @@ export async function pickFilteredTurns(ctx: ExtensionContext, choices: FilterTu
               controls.push(line(actions.join(innerWidth < 40 ? " " : "  ")), exit);
             }
             const progress = compact ? `Line ${lineNumber}/${lineCount}` : `Line ${lineNumber} of ${lineCount}`;
-            const hint = query ? `${count}  /${query}` : markedRange ? "Measure only · ~4 chars/token"
+            const hint = query ? `${count}  /${query}` : markedRange ? `Measure only · ~${CHARS_PER_TOKEN} chars/token`
               : editable ? "Edits affect the whole turn" : "[] Move to a turn";
             controls.push(rule(theme.fg("muted", progress) + (search || (!query && hint.length + progress.length + 4 > innerWidth)
               ? "" : theme.fg("dim", `  ·  ${hint}`)), "bottom"));

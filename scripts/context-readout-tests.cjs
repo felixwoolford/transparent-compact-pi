@@ -11,6 +11,8 @@ module.exports = async function (h) {
   const { jiti, factory, load, SessionManager, root, makeContext, user, assistant, text, toolCall } = h;
   const { pickFilteredTurns, FILTER_EXPLANATION, FILTER_MARKER } = await jiti.import(path.resolve(__dirname, "../extensions/lib/turn-filter.ts"));
   const { messageTokens, contextReserve, checkpointContextMessages, retainedTailMessages, fidelityMessages } = await jiti.import(path.resolve(__dirname, "../extensions/lib/turn-context.ts"));
+  assert.equal(messageTokens([{ role: "user", content: "x".repeat(3500) }, { role: "bashExecution", excludeFromContext: true }]),
+    1008, "rescale Pi content estimates without scaling framing or counting excluded messages");
   const { visibleWidth } = await jiti.import("@earendil-works/pi-tui");
   const { sessionEntryToContextMessages } = await jiti.import("@earendil-works/pi-coding-agent");
   console.log("== Live context readout: asynchronous updates, stale-result suppression, failures, resize and lifecycle ==");
@@ -185,7 +187,7 @@ module.exports = async function (h) {
     await tick(); assert.equal(tokenCount(render()), baseline, "unchanged selection uses the actual saved checkpoint, not a hypothetical rebuild");
     assert(render().includes(`incl. ~${measuredTail.toLocaleString()} tail`), "the actual tail is measured, not a hard-coded retention target");
     proseTokens = earlyTokens(render());
-    assert(proseTokens >= Math.ceil("READ_OUTPUT ".length * 1200 / 4), "PROSE includes the selected inline read");
+    assert(proseTokens >= Math.ceil("READ_OUTPUT ".length * 1200 / 3.5), "PROSE includes the selected inline read");
     const proseOnly = await press(" ");
     const prunedScreen = await press(" ");
     assert(tokenCount(prunedScreen) > 0, "independently retained reads still contribute after pruning");
@@ -296,7 +298,9 @@ module.exports = async function (h) {
   small.appendCompaction(original.summary, original.firstKeptEntryId, original.tokensBefore, original.details, true);
   const groupLines = original.details.span.lines.filter((_line, index) => original.details.span.turnIds[index] === smallUser);
   assert.equal(groupLines.length, 2, "a group ends at the next raw user boundary");
-  const grossSaving = Math.ceil((groupLines.reduce((n, line) => n + line.length + 1, 0) - FILTER_MARKER.length - 1) / 4);
+  const grossSaving = (groupLines.reduce((n, line) => n + line.length + 1, 0) - FILTER_MARKER.length - 1) / 3.5;
+  // Pi rounds to whole tokens before TC rescales and rounds the framed and unframed estimates.
+  const roundingTolerance = 3;
   const signedCount = (sign, digits) => (sign === "−" ? -1 : 1) * Number(digits.replaceAll(",", ""));
   let firstNotes;
   smallCtx.ui.custom = ui(async ({ render, press }) => {
@@ -311,7 +315,7 @@ module.exports = async function (h) {
     firstNotes = signedCount(note[1], note[2]);
     assert(screen.split("\n").some((line) => line.includes("Estimated context:") && line.includes("tail ·") && line.includes("scaffolding")),
       "overhead follows the tail on the estimated-context line");
-    assert(Math.abs((firstNotes - signedCount(net[1], net[2])) - grossSaving) <= 1,
+    assert(Math.abs((firstNotes - signedCount(net[1], net[2])) - grossSaving) <= roundingTolerance,
       "net change reconciles with removed turn/marker content plus measured notice overhead");
     assert(!screen.includes("Size limit"), "a small prune does not activate the size limit");
     await press("enter");
@@ -321,6 +325,7 @@ module.exports = async function (h) {
   });
   await smallExt.commands["filter-turns"].handler("", smallCtx);
   const smallRevision = small.getBranch().at(-1);
+  assert.equal(smallRevision.type, "custom", JSON.stringify(notices.at(-1)));
   assert.deepEqual(smallRevision.data.filteredTurnIds, [smallUser]);
   assert(smallRevision.data.summary.includes("SECOND_GROUP_USER_UNIQUE") && smallRevision.data.summary.includes(FILTER_EXPLANATION));
   assert(firstNotes > 0);
@@ -329,7 +334,7 @@ module.exports = async function (h) {
     const restored = await press(" ");
     const removed = restored.match(/([+−])~([\d,]+) scaffolding/), net = restored.match(/Net Δ ([+−])([\d,]+)/);
     assert(removed && net && removed[1] === "−", restored);
-    assert(Math.abs(signedCount(net[1], net[2]) - signedCount(removed[1], removed[2]) - grossSaving) <= 1,
+    assert(Math.abs(signedCount(net[1], net[2]) - signedCount(removed[1], removed[2]) - grossSaving) <= roundingTolerance,
       "restoring the last prune removes its guidance");
     await press("esc"); await press("y");
   });

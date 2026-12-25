@@ -91,8 +91,8 @@ module.exports = async function settingsMenuTests(h) {
     assert.deepEqual(choice, { changes: { [key]: config.DEFAULT_PREFERENCES[key] }, scope: "session" }, `${key} resets to the built-in value, never a configured value`);
     defaultResets[key] = choice.changes;
   }
-  await pickSettings({ ui: { custom: interact(["down", " ", { value: "25%" }, "enter",
-    (screen) => assert(screen.includes("Cap budget: 25%  [default]")), "enter", "enter"]) } }, configured, false);
+  await pickSettings({ ui: { custom: interact(["down", " ", { value: "auto" }, "enter",
+    (screen) => assert(screen.includes("Cap budget: auto  [default]")), "enter", "enter"]) } }, configured, false);
   const locked = structuredClone(state); locked.values.mainAgentLookup = true;
   const later = await pickSettings({ ui: { custom: interact(["end", " ", "enter", "enter", (screen) => assert(screen.includes("locked")), "down", "enter"]) } }, locked, true);
   assert.deepEqual(later, { changes: { mainAgentLookup: false }, scope: "project" });
@@ -140,7 +140,7 @@ module.exports = async function settingsMenuTests(h) {
   assert.deepEqual(emptyChoice.changes, { lookupModel: "" }, "following the session remains selectable with an empty catalogue");
 
   console.log("== Settings badges: lowest matching default/global/project/environment/session value, including drafts ==");
-  const sourceGlobal = { transparentCompact: { lookupMaxCalls: 5, maxSummaryChars: 80000 } };
+  const sourceGlobal = { transparentCompact: { lookupMaxCalls: 5, maxSummaryChars: 70000 } };
   const sourceProject = { transparentCompact: { lookupMaxCalls: 7, maxSummaryChars: null, maxSummaryPercent: 30 } };
   const sourceEnv = { MECH_COMPACT_LOOKUP_MAX_CALLS: "9", MECH_COMPACT_MAX_SUMMARY_CHARS: "12000" };
   const layers = settingSourceLayers(sourceGlobal, sourceProject, sourceEnv);
@@ -148,7 +148,8 @@ module.exports = async function settingsMenuTests(h) {
     assert.equal(settingBadge("lookupMaxCalls", value, layers), label);
   const equalLayers = settingSourceLayers(sourceGlobal, { transparentCompact: { lookupMaxCalls: 5 } }, { MECH_COMPACT_LOOKUP_MAX_CALLS: "5" });
   assert.equal(settingBadge("lookupMaxCalls", 5, equalLayers), "global setting", "duplicate matches prefer the lowest scope");
-  assert.equal(settingBadge("capBudget", { value: 25, unit: "percent" }, layers), "default");
+  assert.equal(settingBadge("capBudget", { unit: "auto" }, layers), "default");
+  assert.equal(settingBadge("capBudget", { value: 25, unit: "percent" }, layers), "session setting");
   assert.equal(settingBadge("capBudget", { value: 20000, unit: "tokens" }, layers), "global setting", "token budgets match their saved character equivalents");
   assert.equal(settingBadge("capBudget", { value: 30, unit: "percent" }, layers), "project setting", "project cap units use Pi's merged settings");
   assert.equal(settingBadge("capBudget", { value: 12000, unit: "chars" }, layers), "environment setting");
@@ -288,7 +289,12 @@ module.exports = async function settingsMenuTests(h) {
   assert.deepEqual(config.resolveConfig(effective, {}).defaultCapBudget, { unit: "percent", value: 30 }, "project percentage masks global chars");
   assert.equal(effective.transparentCompact.lookupTurns, 9); assert.equal(effective.transparentCompact.custom, "keep");
   await savePreferences(cwd, "project", { capBudget: { unit: "tokens", value: 20000 } }, agentDir);
-  assert.equal(JSON.parse(fs.readFileSync(projectFile)).transparentCompact.maxSummaryChars, 80000);
+  assert.equal(JSON.parse(fs.readFileSync(projectFile)).transparentCompact.maxSummaryChars, 70000);
+  await savePreferences(cwd, "project", defaultResets.capBudget, agentDir);
+  effective = SettingsManager.create(cwd, agentDir, { projectTrusted: true }).getSettings();
+  assert.deepEqual(config.resolveConfig(effective, {}).defaultCapBudget, { unit: "auto" }, "project reset masks global chars");
+  await savePreferences(cwd, "global", { capBudget: { unit: "percent", value: 25 } }, agentDir);
+  assert.equal(JSON.parse(fs.readFileSync(globalFile)).transparentCompact.maxSummaryPercent, 25, "explicit 25% is not a reset");
   await savePreferences(cwd, "project", { capBudget: null }, agentDir);
   assert.equal(JSON.parse(fs.readFileSync(projectFile)).transparentCompact.lookupMaxCalls, 2);
   assert(!("maxSummaryChars" in JSON.parse(fs.readFileSync(projectFile)).transparentCompact));

@@ -1,6 +1,6 @@
 {
   "name": "@foliox/transparent-compact-pi",
-  "version": "0.16.2",
+  "version": "0.16.3",
   "description": "Model-free, deterministic, and self-aware compaction; with session-backed subagent context recovery, and optional context pruning and fidelity controls.",
   "keywords": [
     "pi-package",
@@ -43,7 +43,7 @@
     "test:tool-stubs": "node --test scripts/tool-renderer-tests.mjs"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.1.0"
+    "@earendil-works/pi-coding-agent": "1.11.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

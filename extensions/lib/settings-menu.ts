@@ -5,7 +5,7 @@ import { CONFIG_DIR_NAME, getAgentDir, SettingsManager, withFileMutationQueue } 
 import type { ExtensionAPI, ExtensionContext, Settings } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, Input, Key, matchesKey, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { SelectItem } from "@earendil-works/pi-tui";
-import { capBudgetText, DEFAULT_PREFERENCES, parseCapBudget, PREFERENCE_KEYS, preferenceState, recoveryLocked,
+import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, DEFAULT_PREFERENCES, parseCapBudget, PREFERENCE_KEYS, preferenceState, recoveryLocked,
   SETTINGS_ENTRY, validCapBudget, validPreference } from "./config.js";
 import type { Preferences, PreferenceKey, PreferencePatch } from "./config.js";
 
@@ -22,7 +22,7 @@ const labels: Record<PreferenceKey, string> = {
 };
 const descriptions: Record<PreferenceKey, string> = {
   capMode: "Warn reports shortening after save; on trims without a notice; off disables the verbatim cap.",
-  capBudget: "Enter a percentage, characters (c), or estimated tokens (t), e.g. 25%, 80000c, 20000t. Tokens use 4 characters each.",
+  capBudget: `auto scales from 20% to 25% of the window, up to 125,000 tokens. Or enter e.g. 25%, 80000c or 20000t (${CHARS_PER_TOKEN} chars/token).`,
   maxUserPromptChars: "Characters to keep per user prompt in verbatim checkpoint prose. 0 disables this limit; prompt submission and history are unchanged.",
   maxAssistantProseChars: "Characters to keep per assistant message in verbatim checkpoint prose, excluding tool signatures. 0 disables this limit.",
   lookupModel: "Choose from Pi's scoped models, or use the session model. With no model scope configured, all available models are listed.",
@@ -58,8 +58,8 @@ export function settingSourceLayers(globalSettings: unknown, projectSettings: un
 
 export function settingBadge(key: PreferenceKey, value: Preferences[PreferenceKey], layers: readonly SettingSourceLayer[]): string {
   const matches = (candidate: Preferences[PreferenceKey]) => same(value, candidate) ||
-    (validCapBudget(value) && validCapBudget(candidate) && value.unit !== "percent" && candidate.unit !== "percent" &&
-      value.value * (value.unit === "tokens" ? 4 : 1) === candidate.value * (candidate.unit === "tokens" ? 4 : 1));
+    (validCapBudget(value) && validCapBudget(candidate) && capBudgetChars(value) !== undefined &&
+      capBudgetChars(value) === capBudgetChars(candidate));
   if (matches(DEFAULT_PREFERENCES[key])) return "default";
   return layers.find((layer) => matches(layer.values[key]))?.label ?? "session setting";
 }
@@ -97,7 +97,7 @@ export async function savePreferences(cwd: string, scope: "project" | "global", 
         else {
           const budget = value as Preferences["capBudget"];
           // Null masks an inherited alternative unit in Pi's deep-merged settings.
-          config.maxSummaryChars = budget.unit === "percent" ? null : budget.value * (budget.unit === "tokens" ? 4 : 1);
+          config.maxSummaryChars = capBudgetChars(budget) ?? null;
           config.maxSummaryPercent = budget.unit === "percent" ? budget.value : null;
         }
       } else if (remove) delete config[key];

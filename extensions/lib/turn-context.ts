@@ -3,6 +3,7 @@ import { buildSessionProjection, estimateTokens } from "@earendil-works/pi-codin
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { TurnSpan } from "./turn-filter.js";
+import { estimatedTextTokens } from "./config.js";
 import { remapExpansionAnchors } from "./context-expansion.js";
 
 export type Fidelity = "tools" | "full";
@@ -204,7 +205,9 @@ export function estimateContext(messages: AgentMessage[], ctx: ExtensionContext)
   return { tokens, contextWindow, reserve, headroom: contextWindow ? contextWindow - tokens - reserve : undefined };
 }
 
-export const messageTokens = (messages: AgentMessage[]) => messages.reduce((sum, m) => sum + (m.role === "bashExecution" && m.excludeFromContext ? 0 : estimateTokens(m) + 8), 0);
+// Pi estimates message content at four chars/token. Rescale content, not the framing allowance.
+export const messageTokens = (messages: AgentMessage[]) => messages.reduce((sum, m) =>
+  m.role === "bashExecution" && m.excludeFromContext ? sum : sum + estimatedTextTokens(estimateTokens(m) * 4) + 8, 0);
 
 export function checkContextBudget({ tokens, contextWindow, reserve }: ContextEstimate, fullProse = false): void {
   if (!contextWindow) throw new Error(`Cannot budget ${fullProse ? "protected prose" : "full-fidelity turns"} without the model's context window.`);
