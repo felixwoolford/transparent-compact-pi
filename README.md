@@ -148,7 +148,8 @@ Pi reads global settings from `~/.pi/agent/settings.json` and project settings f
 | `capMode` | `"warn"` | `"warn"`, `"on"` or `"off"` |
 | `maxSummaryPercent` | Unset | Fixed percentage of the model's context window. Leave this and `maxSummaryChars` unset for `auto`. |
 | `maxSummaryChars` | Unset | Fixed character cap; takes precedence over the percentage |
-| `maxUserPromptChars` | `4000` | **User prompt limit**: characters kept per prompt in the compacted checkpoint. `0` disables this limit. |
+| `maxUserPromptChars` | `8000` | **User prompt limit**: characters kept per prompt in the compacted checkpoint. `0` disables this limit. |
+| `warnOnLargePrompts` | `true` | **Large prompt warnings**: ask before sending a prompt over the limit in the terminal UI. `false` disables warnings without changing the limit. |
 | `maxAssistantProseChars` | `8000` | **Assistant prose limit**: characters of prose kept per assistant message in the compacted checkpoint. `0` disables this limit. |
 | `lookupModel` | Session model | `provider/modelId`; must support tool calls |
 | `lookupTurns` | `25` | Maximum substantive search turns per lookup |

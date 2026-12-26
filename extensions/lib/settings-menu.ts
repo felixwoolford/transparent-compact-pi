@@ -17,13 +17,14 @@ const same = (a: unknown, b: unknown) => a === b ||
   (validCapBudget(a) && validCapBudget(b) && a.unit === b.unit && a.value === b.value);
 const labels: Record<PreferenceKey, string> = {
   capMode: "Cap mode", capBudget: "Cap budget",
-  maxUserPromptChars: "User prompt limit", maxAssistantProseChars: "Assistant prose limit",
+  maxUserPromptChars: "User prompt limit", warnOnLargePrompts: "Large prompt warnings", maxAssistantProseChars: "Assistant prose limit",
   lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
   capMode: "Warn reports shortening after save; on trims without a notice; off disables the verbatim cap.",
   capBudget: `auto scales from 20% to 25% of the window, up to 125,000 tokens. Or enter e.g. 25%, 80000c or 20000t (${CHARS_PER_TOKEN} chars/token).`,
   maxUserPromptChars: "Characters to keep per user prompt in verbatim checkpoint prose. 0 disables this limit; prompt submission and history are unchanged.",
+  warnOnLargePrompts: "Ask before sending a prompt over the user prompt limit in the terminal UI. Turning warnings off leaves the limit unchanged.",
   maxAssistantProseChars: "Characters to keep per assistant message in verbatim checkpoint prose, excluding tool signatures. 0 disables this limit.",
   lookupModel: "Choose from Pi's scoped models, or use the session model. With no model scope configured, all available models are listed.",
   lookupTurns: "Positive integer: maximum substantive search turns per subagent lookup. Continuation pages have a separate ceiling.",
@@ -123,6 +124,41 @@ export function lookupModelItems(ctx: Pick<ExtensionContext, "scopedModels" | "m
       seen.add(value);
       return [{ value, label: clean(`${model.id} [${model.provider}]`), description: clean(model.name ?? "") }];
     })];
+}
+
+export function pickLargePrompt(ctx: ExtensionContext, length: number, limit: number) {
+  const choices = [
+    ["send", "Ok, send (allow truncation)"],
+    ["full", "Send, and keep it in full (prevent truncation this turn)"],
+    ["disable", "Send, and disable warnings in this session"],
+    ["cancel", "Go back (cancel send)"],
+  ] as const;
+  return ctx.ui.custom<typeof choices[number][0]>((tui, theme, kb, done) => {
+    let cursor = 0, finished = false;
+    return {
+      capturesViewportInput: true,
+      render(width) {
+        const wrap = (text: string) => wrapTextWithAnsi(text, Math.max(1, width));
+        const rule = theme.fg("border", "─".repeat(width));
+        return [rule,
+          ...wrap(`Transparent Compact (TC) · Large message — ${length.toLocaleString()} characters`).map((s) => theme.fg("accent", theme.bold(s))), "",
+          ...wrap(`Your message will be sent in full as normal, but after the next compaction it will be truncated to ${limit.toLocaleString()} characters.`), "",
+          ...choices.flatMap(([, label], i) => wrap(`${i === cursor ? "→" : " "} ${label}`).map((s) => i === cursor ? theme.fg("accent", s) : s)), "",
+          ...wrap("You can filter or unfilter this turn later in /filter-turns.\nYou can adjust the limit and warnings in /compact-settings.").map((s) => theme.fg("muted", s)),
+          rule];
+      },
+      handleInput(data) {
+        if (finished) return;
+        if (kb.matches(data, "tui.select.cancel")) { finished = true; done("cancel"); }
+        else if (kb.matches(data, "tui.select.confirm") || data === "\n") { finished = true; done(choices[cursor][0]); }
+        else if (kb.matches(data, "tui.select.up") || data === "k") cursor = Math.max(0, cursor - 1);
+        else if (kb.matches(data, "tui.select.down") || data === "j") cursor = Math.min(choices.length - 1, cursor + 1);
+        tui.requestRender();
+      },
+      invalidate() {},
+      dispose() { finished = true; },
+    };
+  });
 }
 
 /** Local draft only. Enter reviews; a second Enter applies the selected scope. */

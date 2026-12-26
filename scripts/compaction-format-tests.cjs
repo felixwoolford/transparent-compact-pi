@@ -146,20 +146,20 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   assert(shortened.c.summary.includes("[truncated +"));
 
   console.log("== Prose limits: per-role sizing, independent settings, and recovery ==");
-  const head = "LONG_PROMPT_START\n".padEnd(3999, "x");
-  const oversized = head + "😀" + "y".repeat(4000) + "LONG_PROMPT_END";
-  const atLimit = "z".repeat(4000), longTail = "t".repeat(5000);
+  const head = "LONG_PROMPT_START\n".padEnd(7999, "x");
+  const oversized = head + "😀" + "y".repeat(1000) + "LONG_PROMPT_END";
+  const atLimit = "z".repeat(8000), longTail = "t".repeat(9000);
   const replyStart = "LONG_REPLY_START ".padEnd(4500, "r"), replyEnd = "s".repeat(4500) + "LONG_REPLY_END";
   const longReply = `${replyStart}\n${replyEnd}`;
   const prompts = [user(oversized), user(atLimit), assistant([
     text(replyStart), toolCall("bash", { command: "printf prose-stub" }, "prose-stub"), text(replyEnd),
   ], "toolUse")];
   const limited = await build(prompts, { tail: longTail });
-  const fits = await build(prompts, { budget: 17000, warn: true });
+  const fits = await build(prompts, { budget: 25000, warn: true });
   const marker = "… (large user message truncated; if needed, recover with context_expand)";
   const replyMarker = "… (large assistant message truncated; if needed, recover with context_expand)";
   for (const result of [limited, fits]) {
-    assert(span(result.c.summary).includes(`[User]: ${head}${marker}\n`), "do not split an emoji at the 4000-character boundary");
+    assert(span(result.c.summary).includes(`[User]: ${head}${marker}\n`), "do not split an emoji at the 8000-character boundary");
     assert(!result.c.summary.includes("LONG_PROMPT_END"));
     assert(result.c.summary.includes(`[User]: ${atLimit}\n`));
     assert(result.c.summary.includes(`[Assistant]: ${longReply.slice(0, 8000)}${replyMarker}\n`));

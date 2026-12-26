@@ -11,6 +11,7 @@ export interface Preferences {
   capMode: CapMode;
   capBudget: CapBudget;
   maxUserPromptChars: number;
+  warnOnLargePrompts: boolean;
   maxAssistantProseChars: number;
   lookupModel: string;
   lookupTurns: number;
@@ -20,7 +21,8 @@ export interface Preferences {
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   capMode: "warn",
   capBudget: { unit: "auto" },
-  maxUserPromptChars: 4000,
+  maxUserPromptChars: 8000,
+  warnOnLargePrompts: true,
   maxAssistantProseChars: 8000,
   lookupModel: "",
   lookupTurns: 25,
@@ -36,7 +38,7 @@ export const MAIN_MODE_ENTRY = "transparent-compact:main-agent-lookup";
 // DEPRECATED: legacy autoFilter settings and transparent-compact:auto-filter
 // session entries are intentionally ignored. TODO(1.x.x): remove this note and
 // the associated autoFilter compatibility fixtures; do not restore the option.
-export const PREFERENCE_KEYS: PreferenceKey[] = ["capMode", "capBudget", "maxUserPromptChars", "maxAssistantProseChars",
+export const PREFERENCE_KEYS: PreferenceKey[] = ["capMode", "capBudget", "maxUserPromptChars", "warnOnLargePrompts", "maxAssistantProseChars",
   "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
 
 export function validCapBudget(value: unknown): value is CapBudget {
@@ -77,6 +79,7 @@ export function validPreference(key: PreferenceKey, value: unknown): boolean {
     case "capBudget": return validCapBudget(value);
     case "maxUserPromptChars":
     case "maxAssistantProseChars": return integer(value, 0) !== undefined;
+    case "warnOnLargePrompts":
     case "mainAgentLookup": return typeof value === "boolean";
     case "lookupModel": return typeof value === "string" && (!value.trim() || /^[^/\s]+\/\S+$/.test(value.trim()));
     case "lookupTurns": return integer(value, 1) !== undefined;
@@ -147,6 +150,7 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     capMode: validPreference("capMode", file.capMode) ? file.capMode as CapMode : DEFAULT_PREFERENCES.capMode,
     capBudget: cfg.defaultCapBudget,
     maxUserPromptChars: integer(file.maxUserPromptChars, 0) ?? DEFAULT_PREFERENCES.maxUserPromptChars,
+    warnOnLargePrompts: typeof file.warnOnLargePrompts === "boolean" ? file.warnOnLargePrompts : DEFAULT_PREFERENCES.warnOnLargePrompts,
     maxAssistantProseChars: integer(file.maxAssistantProseChars, 0) ?? DEFAULT_PREFERENCES.maxAssistantProseChars,
     lookupModel: cfg.lookupModel ?? DEFAULT_PREFERENCES.lookupModel, lookupTurns: cfg.lookupTurns, lookupMaxCalls: cfg.lookupMaxCalls,
     mainAgentLookup: cfg.mainAgentLookup,

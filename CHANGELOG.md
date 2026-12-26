@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.4
+
+- Raised the default user prompt limit in checkpoints from 4,000 to 8,000
+  characters. Explicit limits are unchanged.
+- Before sending a prompt over the limit, the terminal UI now shows its size
+  and the checkpoint limit. You can allow truncation, keep the turn's full
+  prose, disable warnings for the session or go back to editing. The prompt
+  is always sent in full.
+- Adjust **Large prompt warnings** and **User prompt limit** in
+  `/compact-settings`. Headless runs never show the prompt.
+
 ## 0.16.3
 
 - The default checkpoint budget (`auto`) is 20% for context windows up to

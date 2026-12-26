@@ -36,15 +36,15 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegi
 import { capSpans, isProseLine, labelOpaqueToolRows, limitProseLines, renderToolLine, renderToolStub,
   validatedToolLines, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
-import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, estimatedChars, estimatedTextTokens, legacySummarySelected, sessionPreferences } from "./lib/config.js";
+import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, estimatedChars, estimatedTextTokens, legacySummarySelected, sessionPreferences, SETTINGS_ENTRY } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
-import { registerSettingsMenu } from "./lib/settings-menu.js";
+import { pickLargePrompt, registerSettingsMenu } from "./lib/settings-menu.js";
 import { displayedCustomText, expandTargets, expansionDigest, formatExpansionResult, pairedToolResults } from "./lib/context-expansion.js";
 import type { ExpansionAnchor, ExpansionQuery, ExpansionResult, ExpansionTarget } from "./lib/context-expansion.js";
 import { ToolRenderer, TOOL_DISPLAY_EXPLANATION } from "./lib/tool-stubs/renderer.mjs";
 import { Locations } from "./lib/tool-stubs/locations.mjs";
 import type { ToolLines, ToolStub } from "./lib/checkpoint-cap.js";
-import { FILTER_EXPLANATION, PREFLAG_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns,
+import { FILTER_EXPLANATION, PREFLAG_ENTRY, FULL_PROSE_ENTRY, FILTER_REVISION_ENTRY, preflaggedTurns,
   filterSpans, pickFilteredTurns, turnOwners } from "./lib/turn-filter.js";
 import type { FilterTurn, TurnSpan, ReadPosition } from "./lib/turn-filter.js";
 import type { CheckpointRow } from "./lib/turn-reader.js";
@@ -1572,16 +1572,46 @@ export default function (pi: ExtensionAPI) {
   let requestedAside: { sessionId: string; text: string } | undefined;
   let asideInputSession: string | undefined;
   const clearAsideSubmission = () => { requestedAside = undefined; asideInputSession = undefined; };
-  pi.on("input", (event, ctx) => {
-    asideInputSession = event.source === "extension" && requestedAside?.sessionId === ctx.sessionManager.getSessionId() &&
-      requestedAside.text === event.text ? requestedAside.sessionId : undefined;
+  // Multiple prompts can be queued before any reach message_end. Keep decisions
+  // in memory only until delivery; a steer can overtake a follow-up.
+  const promptChoices: { sessionId: string; text: string; followUp: boolean; full: boolean }[] = [];
+  pi.on("input", async (event, ctx) => {
+    const sessionId = ctx.sessionManager.getSessionId();
+    asideInputSession = event.source === "extension" && requestedAside?.sessionId === sessionId &&
+      requestedAside.text === event.text ? sessionId : undefined;
     requestedAside = undefined;
+    if (!event.streamingBehavior) promptChoices.length = 0;
+    if (event.source !== "interactive" || ctx.mode !== "tui" || !ctx.hasUI || /^\/fl(?:\s|$)/.test(event.text)) return;
+    const { maxUserPromptChars: limit, warnOnLargePrompts } = sessionPreferences(pi.getSettings(), ctx.sessionManager.getBranch());
+    if (!warnOnLargePrompts || !limit || event.text.length <= limit) return;
+
+    const choice = await pickLargePrompt(ctx, event.text.length, limit);
+    if (ctx.sessionManager.getSessionId() !== sessionId) return { action: "handled" };
+    if (choice === "cancel") {
+      ctx.ui.setEditorText(event.text);
+      return { action: "handled" };
+    }
+    if (choice === "disable") pi.appendEntry(SETTINGS_ENTRY, { warnOnLargePrompts: false });
+    if (choice === "full" || event.streamingBehavior) {
+      promptChoices.push({ sessionId, text: event.text, followUp: event.streamingBehavior === "followUp", full: choice === "full" });
+    }
   });
   pi.on("message_end", (event, ctx) => {
-    if (event.message.role !== "user" || asideInputSession !== ctx.sessionManager.getSessionId()) return;
-    asideInputSession = undefined;
+    if (event.message.role !== "user") return;
+    const sessionId = ctx.sessionManager.getSessionId();
     // Pi persists this user message immediately after message_end handlers.
-    pi.appendEntry(PREFLAG_ENTRY, { timestamp: event.message.timestamp });
+    if (asideInputSession === sessionId) {
+      asideInputSession = undefined;
+      pi.appendEntry(PREFLAG_ENTRY, { timestamp: event.message.timestamp });
+    } else if (promptChoices.length) {
+      const { content } = event.message;
+      const text = typeof content === "string" ? content : content.find((block) => block.type === "text")?.text;
+      const matches = (choice: typeof promptChoices[number]) => choice.sessionId === sessionId && choice.text === text;
+      let index = promptChoices.findIndex((choice) => !choice.followUp && matches(choice));
+      if (index < 0) index = promptChoices.findIndex(matches);
+      if (index >= 0 && promptChoices.splice(index, 1)[0].full)
+        pi.appendEntry(FULL_PROSE_ENTRY, { timestamp: event.message.timestamp });
+    }
   });
   let pendingCapNotice: { compactionId: string; sessionId: string; message: string } | undefined;
   const flushCapNotice = (ctx: ExtensionContext) => {
@@ -1593,12 +1623,17 @@ export default function (pi: ExtensionAPI) {
     }
   };
   pi.on("agent_start", (_event, ctx) => flushCapNotice(ctx));
-  pi.on("agent_settled", (_event, ctx) => flushCapNotice(ctx));
+  pi.on("agent_settled", (_event, ctx) => {
+    promptChoices.length = 0;
+    flushCapNotice(ctx);
+  });
   pi.on("session_shutdown", () => {
+    promptChoices.length = 0;
     clearAsideSubmission();
     pendingCapNotice = undefined;
   });
   pi.on("session_tree", (_event, ctx) => {
+    promptChoices.length = 0;
     clearAsideSubmission();
     pendingCapNotice = undefined;
     warnLegacySummary(ctx, ctx.sessionManager.getBranch());
@@ -1874,6 +1909,7 @@ export default function (pi: ExtensionAPI) {
       search: { parameters: Type.Object(GREP_FIELDS), run: (context, params) => grepTranscript([sessionTranscript(context)], params as GrepOptions) },
       show: { parameters: Type.Object(SHOW_FIELDS), run: (context, params) => showEntry([sessionTranscript(context)], params as { id: string }) },
     }, `${RECOVERY_SOURCE_GUIDANCE} ${RECOVERY_SCOPE_RULE}`);
+    promptChoices.length = 0;
     clearAsideSubmission();
     const entries = ctx.sessionManager.getBranch();
     warnLegacySummary(ctx, entries);
@@ -1951,7 +1987,8 @@ export default function (pi: ExtensionAPI) {
       const spanFrom = toIso(msgTs(allMessages[0]));
       const spanTo = toIso(msgTs(allMessages[allMessages.length - 1]));
       const renderer = new ToolRenderer(ctx.cwd, { entries: checkpointLocations(branchEntries) });
-      const span = await summarizeMessages(allMessages, renderer, preparedMessageSources(branchEntries, allMessages), (text) => recoveryText(branchEntries, text));
+      const sources = preparedMessageSources(branchEntries, allMessages);
+      const span = await summarizeMessages(allMessages, renderer, sources, (text) => recoveryText(branchEntries, text));
       const spanLines = span.lines;
       const expansionTargets: ExpansionTarget[] = [];
 
@@ -1962,6 +1999,10 @@ export default function (pi: ExtensionAPI) {
       const keptAsides = new Set(keptAsideTurns(branchEntries));
       const fidelity = { ...turnFidelities(branchEntries) }, slots: TurnSlot[] = [];
       const fullProse = new Set(fullProseTurns(branchEntries)), textModes = turnTextModes(branchEntries);
+      // Import the send-time choice only when the user message first enters
+      // a span. Later checkpoints inherit edits from /filter-turns instead.
+      const requestedFull = preflaggedTurns(branchEntries, FULL_PROSE_ENTRY);
+      for (const source of sources) if (source && requestedFull.has(source.entryId)) fullProse.add(source.entryId);
       // /fl is an explicit request to prune at the next eligible compaction,
       // manual or automatic. Never prune a turn that overlaps the recent tail,
       // or re-prune an aside the user explicitly kept/restored in the editor.

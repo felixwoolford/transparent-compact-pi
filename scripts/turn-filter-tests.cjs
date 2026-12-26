@@ -321,6 +321,58 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   proseManager.branch(baselineProse);
   assert(!proseSummary().includes("USER_END") && !proseSummary().includes("ASSISTANT_END"), "rewinding leaves the original truncated checkpoint intact");
 
+  console.log("== Large prompts: interactive decisions, queued delivery and checkpoint inheritance ==");
+  const prompts = SessionManager.inMemory(cwd), promptRef = { current: prompts,
+    settings: { transparentCompact: { maxUserPromptChars: 256, maxAssistantProseChars: 320, capMode: "off" } } };
+  const promptExt = load(factory, promptRef);
+  let dialogs = 0, answer = 1;
+  const promptCtx = { ...proseCtx, sessionManager: prompts, ui: { ...proseCtx.ui,
+    custom: async (build) => { dialogs++; return interact([...Array(answer).fill("down"), "enter"])(build); } } };
+  const input = (value, extra = {}, context = promptCtx) => promptExt.handlers.input({ text: value, source: "interactive", ...extra }, context);
+  const deliver = (value) => {
+    const message = user([text(value)], Date.now());
+    promptExt.handlers.message_end({ message }, promptCtx);
+    return prompts.appendMessage(message);
+  };
+  await input("a".repeat(256));
+  await input(userLong, { source: "extension" });
+  await input(userLong, { source: "rpc" });
+  await input(userLong, {}, { ...promptCtx, mode: "rpc" });
+  await input(userLong, {}, { ...promptCtx, hasUI: false });
+  await input("/fl " + userLong);
+  promptRef.settings.transparentCompact.maxUserPromptChars = 0;
+  await input(userLong);
+  promptRef.settings.transparentCompact.maxUserPromptChars = 256;
+  assert.equal(dialogs, 0);
+  await input(userLong, { streamingBehavior: "followUp" });
+  answer = 0;
+  await input(userLong, { streamingBehavior: "steer" });
+  const ordinary = deliver(userLong), protectedId = deliver(userLong);
+  const reply = prompts.appendMessage(assistant([text(assistantLong)]));
+  answer = 2;
+  await input(userLong);
+  const muted = deliver(userLong);
+  await input(userLong);
+  assert.equal(dialogs, 3, "disabling warnings takes effect immediately");
+  const boundary = deliver("Recent");
+  const resumedPrompts = load(factory, promptRef);
+  const advance = async (ids, kept) => {
+    const { compaction: c } = await prepare(resumedPrompts, promptCtx, prompts, ids, kept, "threshold");
+    prompts.appendCompaction(c.summary, kept, c.tokensBefore, c.details, true);
+    return c;
+  };
+  const beforePin = await advance([ordinary], protectedId);
+  assert(!beforePin.details.fullProseTurnIds && !beforePin.summary.includes("USER_END"));
+  const pinned = await advance([protectedId], reply);
+  assert.deepEqual(pinned.details.fullProseTurnIds, [protectedId], "pin applies even when the reply remains in the tail");
+  assert(pinned.summary.includes(userLong));
+  const afterPin = await advance([reply, muted], boundary);
+  assert(afterPin.summary.includes(assistantLong));
+  assert.equal(afterPin.summary.split("USER_END").length, 2, "only one copy of the repeated prompt is protected");
+  await edit(["down", " ", " ", "enter", "enter"], promptCtx, resumedPrompts);
+  const unpinned = await advance([boundary], deliver("Next"));
+  assert(!unpinned.details.fullProseTurnIds && !unpinned.summary.includes("USER_END"), "a later filter edit supersedes the send-time choice");
+
   console.log("== Pre-flags: idle submission, pending cancellation, automatic application and keep overrides ==");
   const asideManager = SessionManager.inMemory(cwd), asideRef = { current: asideManager };
   const asideExt = load(factory, asideRef);
@@ -469,8 +521,8 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     reasoning: false, input: ["text"], contextWindow: 100000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   const { session } = await scenario.createSession({ jiti, piRoot, cwd: runtimeCwd, manager: runtimeManager, runtime, model });
   try {
-    let pickerCalls = 0;
-    const runtimeUi = { notify() {}, custom: async (factory) => {
+    let pickerCalls = 0, draft;
+    const runtimeUi = { notify() {}, setEditorText(value) { draft = value; }, custom: async (factory) => {
       pickerCalls++;
       assert(runtimeManager.getBranch().some((e) => e.type === "compaction"), "real Pi saved the checkpoint before opening controls");
       assert(session.isIdle, "compaction is no longer busy");
@@ -567,7 +619,19 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     assert(JSON.stringify(requests.at(-1)).includes("RUNTIME_PREFLAGGED_TURN") && JSON.stringify(requests.at(-1)).includes("RUNTIME_LOW_VALUE"));
     assert(!JSON.stringify(requests.at(-1)).includes(FILTER_EXPLANATION));
     runtimeUi.custom = interact(["z", " ", " ", "enter", "enter"]); await session.prompt("/filter-turns");
-    await session.prompt("Advance the normal compaction boundary.\n" + "Additional useful task context. ".repeat(500));
+    const large = "Advance the normal compaction boundary.\n" + "Additional useful task context. ".repeat(500);
+    const beforeCancel = requests.length;
+    for (const actions of [["esc"], ["down", "down", "down", "enter"]]) {
+      draft = undefined;
+      runtimeUi.custom = interact(actions);
+      await session.prompt(large);
+      assert.equal(draft, large);
+      assert.equal(requests.length, beforeCancel, "Esc and Go back both restore the draft without dispatch");
+    }
+    runtimeUi.custom = interact(["down", "enter"]);
+    await session.prompt(large);
+    assert(requests.at(-1).messages.some((m) => m.role === "user" && m.content[0]?.text === large));
+    const largeId = runtimeManager.getBranch().findLast((entry) => entry.message?.role === "user").id;
     await session.compact();
     const afterNormal = runtimeManager.getBranch().findLast((e) => e.type === "compaction");
     assert.deepEqual(afterNormal.details.filteredTurnIds, [asideId]);
@@ -595,6 +659,8 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
       const capped = runtimeManager.getLeafEntry();
       assert.equal(capped.type, "compaction");
       assert(capped.summary.includes('trimmed="true"'));
+      assert.deepEqual(capped.details.fullProseTurnIds, [largeId]);
+      assert(capped.summary.includes(large), "send-time FULL PROSE survives the overall cap");
       assert.deepEqual(transcript, [["banner", capped.id], ["info", capped.id]], "one chat notice after redraw");
       assert.equal(requests.length, beforeCapped);
     } finally { captureBanner(); }

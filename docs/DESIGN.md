@@ -4,7 +4,7 @@ This doc is entirely agent-maintained and intentionally highly detailed. For use
 
 # transparent-compact-pi design
 
-Maintenance reference for `0.16.3`. [`package.json`](../package.json) pins Pi `1.11.0` for tests
+Maintenance reference for `0.16.4`. [`package.json`](../package.json) pins Pi `1.11.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md) and [Filtering turns and retaining reads](FILTERING.md).
 Verify design claims against the code and behavior tests.
@@ -168,6 +168,13 @@ A turn starts at a raw user entry and can cross span boundaries. Only represente
 before the cut can change mode. A raw message, custom message or branch summary in the tail can
 keep its owner locked. Agent/tool subrows in the editor inspect the owning turn, not independently
 editable units.
+
+Interactive TUI submissions over `maxUserPromptChars` prompt before sending unless
+`warnOnLargePrompts` is off. Disabling warnings in the dialog writes a session preference,
+not a new limit. FULL PROSE uses a timestamped `transparent-compact:full-prose-turn`
+marker like `/fl`. The first span containing the user entry imports its ID into
+`fullProseTurnIds`, even for a split turn. Further spans use the saved snapshot, so
+`/filter-turns` can undo the choice without the marker reapplying it.
 
 `/fl` sends an ordinary user message from an idle session with no queued input.
 An input bridge appends `transparent-compact:aside-turn` at `message_end`, just before Pi
@@ -639,7 +646,8 @@ participate. The direct-recovery lock is separate.
 |---|---|---|
 | `capMode` | `warn` | — |
 | `maxSummaryChars` / `maxSummaryPercent` | Automatic window-based cap | `MAX_SUMMARY_CHARS` / `MAX_SUMMARY_PERCENT` |
-| `maxUserPromptChars` / `maxAssistantProseChars` | 4,000 / 8,000; zero disables the respective limit | — |
+| `maxUserPromptChars` / `maxAssistantProseChars` | 8,000 each; zero disables the respective limit | — |
+| `warnOnLargePrompts` | true; interactive TUI only | — |
 | `lookupModel` | Session model | `LOOKUP_MODEL` |
 | `lookupTurns` / `lookupMaxCalls` | 25 / 3 | `LOOKUP_TURNS` / `LOOKUP_MAX_CALLS` |
 | `mainAgentLookup` | `false` | `MAIN_AGENT_LOOKUP` (`1` or `0`) |

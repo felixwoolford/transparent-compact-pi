@@ -18,16 +18,17 @@ import type { ContextEstimate, ContextEstimator, Fidelity, TextMode, TurnFidelit
 const keepsText = (line: string, mode: TextMode) => mode === "user-only" ? isUserLine(line) : isProseLine(line);
 
 export const PREFLAG_ENTRY = "transparent-compact:aside-turn";
+export const FULL_PROSE_ENTRY = "transparent-compact:full-prose-turn";
 export const FILTER_REVISION_ENTRY = "transparent-compact:filter-revision";
 
-/** Written immediately before the aside's user message is persisted. Consume
+/** Written immediately before the flagged user message is persisted. Consume
  * once at that raw boundary; the timestamp guards against an interrupted append.
  */
-export function preflaggedTurns(entries: SessionEntry[]): Set<string> {
+export function preflaggedTurns(entries: SessionEntry[], type = PREFLAG_ENTRY): Set<string> {
   const flagged = new Set<string>();
   let pending: number | undefined;
   for (const entry of entries) {
-    if (entry.type === "custom" && entry.customType === PREFLAG_ENTRY)
+    if (entry.type === "custom" && entry.customType === type)
       pending = (entry.data as { timestamp?: number })?.timestamp;
     else if (entry.type === "message" && entry.message.role === "user") {
       if (pending !== undefined && entry.message.timestamp === pending) flagged.add(entry.id);

@@ -289,6 +289,7 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
     await session.prompt("CONTINUE_FULL_THINKING");
     assert(JSON.stringify(requests.at(-1)).includes("TOOLS_THINKING_SECRET"));
     // Ordinary compaction also carries the modes, rather than compacting replayed copies again.
+    ui.custom = interact(["enter"]); // Accept normal truncation for the large prompts below.
     await session.prompt("ADVANCE_BOUNDARY\n" + "Recent useful context. ".repeat(5000));
     await session.compact();
     assert.equal(manager.getBranch().findLast((e) => e.type === "compaction").details.fidelity[u1], "full");
