@@ -51,7 +51,7 @@ module.exports = async function settingsMenuTests(h) {
     modelRegistry: { getAvailable: () => assert.fail("scoped lookup selection must not enumerate unscoped models") } };
   const actions = [" ", "down", " ", { value: "12.5%" }, "enter", "down", " ",
     { value: "-1" }, "enter", (screen) => assert(screen.includes("Invalid value")), { value: "0" }, "enter", "down", " ", "down", " ",
-    { value: "16000" }, "enter", "down", " ", { value: "provider/model" }, "enter", "down", " ", { value: "0" }, "enter",
+    { value: "16000" }, "enter", "down", " ", "down", " ", { value: "provider/model" }, "enter", "down", " ", { value: "0" }, "enter",
     (screen) => assert(screen.includes("Invalid value")), { value: "5" }, "enter", "down", " ", { value: "0" }, "enter",
     "down", " ", "enter", (screen) => assert(screen.includes("2/2 Review") && screen.includes("Apply to this session")), "down", "enter"];
   const chosen = await pickSettings({ ...pickerContext, ui: { custom: interact(actions, ({ component, render, tui }) => {
@@ -67,7 +67,7 @@ module.exports = async function settingsMenuTests(h) {
   }) } }, state, false);
   assert.equal(chosen.scope, "project");
   assert.deepEqual(chosen.changes, { capMode: "on", capBudget: { unit: "percent", value: 12.5 },
-    maxUserPromptChars: 0, warnOnLargePrompts: false, maxAssistantProseChars: 16000, lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
+    maxUserPromptChars: 0, warnOnLargePrompts: false, maxAssistantProseChars: 16000, dropTailThinking: "on", lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
   for (const [key, defaultValue] of [["maxUserPromptChars", 8000], ["maxAssistantProseChars", 8000]]) {
     assert.equal(config.preferenceState({ transparentCompact: { [key]: 6000 } }, [], {}).values[key], 6000);
     for (const invalid of [-1, 1.5, "0", Infinity])
@@ -78,7 +78,9 @@ module.exports = async function settingsMenuTests(h) {
   assert.equal(await pickSettings({ ui: { custom: interact(["down", " ", { value: "bad" }, "esc", "esc"]) } }, state, false), undefined);
   const reset = await pickSettings({ ui: { custom: interact(["d", "enter", "enter"]) } }, state, false);
   assert.deepEqual(reset, { changes: { capMode: "warn" }, scope: "session" });
-  const configured = config.preferenceState({ transparentCompact: { capMode: "off", maxSummaryChars: 6000,
+  assert.equal(state.values.dropTailThinking, "llama-only");
+  assert.equal(config.preferenceState({ transparentCompact: { dropTailThinking: true } }, []).values.dropTailThinking, "llama-only");
+  const configured = config.preferenceState({ transparentCompact: { capMode: "off", maxSummaryChars: 6000, dropTailThinking: "off",
     lookupModel: "file/model", lookupTurns: 7, lookupMaxCalls: 8, mainAgentLookup: true } },
     [{ type: "custom", customType: config.SETTINGS_ENTRY, data: { lookupMaxCalls: 9 } }],
     { MECH_COMPACT_MAX_SUMMARY_CHARS: "9000", MECH_COMPACT_LOOKUP_TURNS: "12", MECH_COMPACT_LOOKUP_MAX_CALLS: "11",

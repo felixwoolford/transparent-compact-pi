@@ -495,6 +495,29 @@ An over-budget protected selection is rejected before saving. The request check 
 against later changes and does not silently trim protected prose or native payloads. Pi's host
 views and boundary selection can still estimate the saved summary rather than the actual request.
 
+## Thinking in the retained tail
+
+`transparentCompact.dropTailThinking` is `off`, `llama-only` (default) or `on`. The default checks
+the current provider name for a `llama` or `llamacpp` component (including `llama.cpp`), not the
+model name, server URL or Ollama. Switching providers or changing this setting takes effect on
+the next request; no checkpoint format or saved message changes are needed.
+
+Before expanding native turns, `context_with_system` matches the retained assistant messages
+against Pi's projection, which accounts for context edits. For plain Chat Completions thinking
+(including llama.cpp), it replays only the final two sentences per assistant message in the native
+thinking field. A period followed by whitespace separates sentences; a final fragment counts.
+Signed, redacted and other non-editable reasoning is omitted without a placeholder, as are
+replies left empty. If a prior transform changed the assistant prefix, TC
+leaves it alone rather than risk stripping new messages. The compaction entry, not the most recent
+filter revision, ends this range. Replies after it keep their thinking until the next compaction.
+The context estimates and projected reminder account for the setting; Pi still chooses the cut.
+
+For same-model OpenAI Responses replay, removing thinking also removes the paired item ID from
+`callId|itemId` on both the tool call and its result. Pi checks the full IDs for missing results
+before serializing `call_id`. This applies to PROSE+TOOLS as well, which still uses its placeholder.
+FULL turns and messages without thinking keep their IDs. Recovery, read retention and expansion
+use the original IDs in session history.
+
 ## Instruction envelope and persistent re-orientation
 
 The saved summary starts with a static heading and generated explanation, with notices for

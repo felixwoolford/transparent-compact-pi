@@ -36,7 +36,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegi
 import { capSpans, isProseLine, labelOpaqueToolRows, limitProseLines, renderToolLine, renderToolStub,
   validatedToolLines, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
-import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, estimatedChars, estimatedTextTokens, legacySummarySelected, sessionPreferences, SETTINGS_ENTRY } from "./lib/config.js";
+import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, estimatedChars, estimatedTextTokens, legacySummarySelected, sessionPreferences, shouldDropTailThinking, SETTINGS_ENTRY } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
 import { pickLargePrompt, registerSettingsMenu } from "./lib/settings-menu.js";
 import { displayedCustomText, expandTargets, expansionDigest, formatExpansionResult, pairedToolResults } from "./lib/context-expansion.js";
@@ -52,7 +52,7 @@ import { readCatalog, readRetentionState, selectedReads, renderRetainedReads, re
 import type { ReadOutput, ReadRetention } from "./lib/read-retention.js";
 import { pickRetainedReads } from "./lib/read-retention-ui.js";
 import { CHECKPOINT_EXPLANATION, RECOVERY_HISTORY_NOTE, FIDELITY_EXPLANATION, fidelityMessages, fidelityReader, fidelitySpans, locateSlots, expandCheckpoint, frameCheckpoint,
-  messageTokens, previewMessages, checkContextBudget, isExpandedCheckpoint, checkpointContextMessages, retainedTailMessages, estimateContext } from "./lib/turn-context.js";
+  messageTokens, previewMessages, checkContextBudget, isExpandedCheckpoint, checkpointContextMessages, retainedTailMessages, projectTailThinking, estimateContext } from "./lib/turn-context.js";
 import type { ContextEstimate, NoticeTokens, TurnFidelities, TurnSelection, TurnSlot, TurnTextModes } from "./lib/turn-context.js";
 
 // ============================================================================
@@ -683,7 +683,7 @@ function checkpointExpansionTargets(entries: SessionEntry[]): ExpansionTarget[] 
     ?.expansionTargets ?? [];
 }
 
-function projectCheckpoint(messages: AgentMessage[], entries: SessionEntry[]): AgentMessage[] {
+function projectCheckpoint(messages: AgentMessage[], entries: SessionEntry[], model: ExtensionContext["model"]): AgentMessage[] {
   const compaction = latestVerbatimCompaction(entries), revision = latestFilterRevision(entries);
   const fidelity = turnFidelities(entries);
   if (!compaction || (!revision && !Object.keys(fidelity).length)) return messages;
@@ -692,7 +692,7 @@ function projectCheckpoint(messages: AgentMessage[], entries: SessionEntry[]): A
   // Expand only the active checkpoint using generated offsets, not historical
   // text patterns. Original records and the retained tail remain untouched.
   return messages.flatMap((message) => message.role === "compactionSummary"
-    ? expandCheckpoint(message, revision?.data.summary ?? message.summary, saved.slots ?? [], fidelity, entries, compaction.firstKeptEntryId)
+    ? expandCheckpoint(message, revision?.data.summary ?? message.summary, saved.slots ?? [], fidelity, entries, compaction.firstKeptEntryId, model)
     : [message]);
 }
 
@@ -801,7 +801,9 @@ function applyTurnSelection(choices: FilterTurn[], result: TurnSelection, prefla
 const RECOVERY_SOURCE_GUIDANCE = "Re-read project files for their current contents. Prefer lookup for what was observed earlier or to avoid repeating slow external research or expensive computations; cheap local rereads and recomputations remain reasonable.";
 const RECOVERY_SCOPE_RULE = "Use the recovery tools for history established by this conversation or its checkpoint, not project discovery, requirements never supplied, other sessions, or abandoned branches.";
 
-const REORIENT_BLOCK = `**Post-compaction re-orientation.** ${RECOVERY_HISTORY_NOTE} The recent uncompacted tail remains visible in full.
+const FULL_TAIL_NOTICE = "The recent uncompacted tail remains visible in full.";
+const TRIMMED_TAIL_NOTICE = "The recent tail retains at most the last two sentences of reasoning per pre-compaction reply. You can recover the original from the session if needed.";
+const REORIENT_BLOCK = `**Post-compaction re-orientation.** ${RECOVERY_HISTORY_NOTE} ${FULL_TAIL_NOTICE}
 1. **Restore only information needed to continue the current task.** Re-read project files when you need their current contents; cheap local rereads and recomputations are reasonable. If you need an earlier observation, the source of a finding, or the reason for a conclusion that compaction hid, use \`context_lookup\`. This can avoid repeating slow or unreliable research. Restore inputs, not completed actions: do not redo writes, edits, or other state-changing actions merely because their results are hidden. **Before using \`write\` to replace an existing file, re-read it unless its current contents are already visible in context. Do not reconstruct unchanged sections from memory.**
 2. **Distinguish earlier claims from supporting evidence.** Retained assistant prose records what was said, not independent verification. If a task-relevant claim has uncertain provenance or conflicts with new evidence, check its supporting output (using \`context_lookup\` if hidden) or the current source before treating it as established. Historical outputs do not establish current file or build/test state.`;
 
@@ -831,6 +833,12 @@ function reorientationMessage(entries: SessionEntry[], compactionId: string, rev
 
 function isReorientation(msg: AgentMessage): boolean {
   return msg.role === "custom" && msg.customType === REORIENT_MESSAGE;
+}
+
+/** The provider or preference can change after the reminder was saved. */
+function withTrimmedTailNotice(msg: AgentMessage): AgentMessage {
+  return msg.role === "custom" && isReorientation(msg) && typeof msg.content === "string"
+    ? { ...msg, content: msg.content.replace(FULL_TAIL_NOTICE, TRIMMED_TAIL_NOTICE) } : msg;
 }
 
 function reorientationFor(record: { customType: string; details?: unknown }, compactionId: string, revisionId: string): boolean {
@@ -887,14 +895,16 @@ function contextNoticeTokens(messages: AgentMessage[], reminder: AgentMessage): 
 
 function estimateCheckpoint(pi: ExtensionAPI, ctx: ExtensionContext, opts: {
   entries: SessionEntry[]; boundary: string; summary: string; slots: TurnSlot[]; fidelity: TurnFidelities; filtered: boolean;
+  tail: AgentMessage[]; dropThinking: boolean;
 }, withNotices = false): ContextEstimate {
-  const { entries, boundary, summary, slots, fidelity, filtered } = opts;
+  const { entries, boundary, summary, slots, fidelity, filtered, tail, dropThinking } = opts;
   const active = new Set(pi.getActiveTools());
   const tools = pi.getAllTools().filter((tool) => active.has(tool.name))
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
-  const reminder: AgentMessage = { role: "custom", customType: REORIENT_MESSAGE, display: false, timestamp: 0,
+  const savedReminder: AgentMessage = { role: "custom", customType: REORIENT_MESSAGE, display: false, timestamp: 0,
     content: reorientationText(entries, filtered, Object.keys(fidelity).length > 0) };
-  const messages = checkpointContextMessages(summary, slots, fidelity, entries, boundary);
+  const reminder = dropThinking ? withTrimmedTailNotice(savedReminder) : savedReminder;
+  const messages = checkpointContextMessages(summary, slots, fidelity, entries, boundary, tail);
   const system = normalizeContext({ systemPrompt: ctx.getSystemPrompt(), tools, messages: [] }).messages;
   const estimate = estimateContext([...system, ...frameCheckpoint(messages), reminder], ctx);
   return { ...estimate, ...(withNotices ? { noticeTokens: contextNoticeTokens(messages, reminder) } : {}) };
@@ -1687,8 +1697,13 @@ export default function (pi: ExtensionAPI) {
     try {
       const signal = ctx.signal;
       const pending = signal && !signal.aborted && pendingReorientation?.sessionId === ctx.sessionManager.getSessionId() ? pendingReorientation : undefined;
-      const projected = projectReorientation(projectCheckpoint(event.messages, entries), entries, pending?.compactionId);
-      const messages = latestVerbatimCompaction(entries) ? frameCheckpoint(projected.messages) : projected.messages;
+      const compaction = latestVerbatimCompaction(entries);
+      const trimmed = compaction && shouldDropTailThinking(sessionPreferences(pi.getSettings(), entries).dropTailThinking, ctx.model?.provider)
+        ? projectTailThinking(event.messages, entries, compaction, ctx.model) : undefined;
+      const checkpoint = projectCheckpoint(trimmed ?? event.messages, entries, ctx.model);
+      const projected = projectReorientation(checkpoint, entries, pending?.compactionId);
+      const context = trimmed ? projected.messages.map(withTrimmedTailNotice) : projected.messages;
+      const messages = compaction ? frameCheckpoint(context) : context;
       if (hasFullProse || Object.keys(turnFidelities(entries)).length) checkContextBudget(estimateContext(messages, ctx), hasFullProse);
       // Context-only persistence must not compete with queued user input.
       if (pending && projected.missing && !pending.scheduled) {
@@ -1775,7 +1790,7 @@ export default function (pi: ExtensionAPI) {
             new Set(previousExcluded), previousFidelity, previousTextModes) !== previousRetained;
         let retainedReadsChanged = !reads && retentionDiffers(retention);
         const proposed = new Set([...excluded, ...[...preflags].filter((id) => !keptAsides.has(id))]);
-        const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), entries);
+        const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars, dropTailThinking } = sessionPreferences(pi.getSettings(), entries);
         const { choices, retainedReads } = filterChoices(entries, collectBaseAndSpans(entries).spans, excluded,
           compaction.firstKeptEntryId, selectedReads(catalog, retention), proposed,
           { maxUserPromptChars, maxAssistantProseChars, full: previousFullProse });
@@ -1789,9 +1804,11 @@ export default function (pi: ExtensionAPI) {
           notify: preview ? () => {} : (message) => ctx.ui.notify(message, "warning"),
           capLimit: resolveCapLimit(capMode, capBudget, ctx.model?.contextWindow),
         });
-        const tailTokens = messageTokens(retainedTailMessages(entries, compaction.firstKeptEntryId));
+        const dropThinking = shouldDropTailThinking(dropTailThinking, ctx.model?.provider);
+        const tail = retainedTailMessages(entries, compaction.firstKeptEntryId, dropThinking ? entries.indexOf(compaction) : 0, ctx.model);
+        const tailTokens = messageTokens(tail);
         const measure = (summary: string, placements: TurnSlot[], modes: TurnFidelities, pruned: Set<string>, shortened = false): ContextEstimate => ({
-          ...estimateCheckpoint(pi, ctx, { entries, boundary: compaction.firstKeptEntryId, summary, slots: placements, fidelity: modes, filtered: pruned.size > 0 }, true),
+          ...estimateCheckpoint(pi, ctx, { entries, boundary: compaction.firstKeptEntryId, tail, dropThinking, summary, slots: placements, fidelity: modes, filtered: pruned.size > 0 }, true),
           tailTokens, shortened,
         });
         const saved = latestFilterRevision(entries)?.data ?? { summary: compaction.summary,
@@ -1850,7 +1867,7 @@ export default function (pi: ExtensionAPI) {
         const expansionTargets: ExpansionTarget[] = [];
         const { summary, capChange } = renderCheckpoint(excluded, fidelity, fullProse, textModes, slots, false, expansionTargets);
         if (fullProse.size || Object.keys(fidelity).length) checkContextBudget(estimateCheckpoint(pi, ctx, {
-          entries, boundary: compaction.firstKeptEntryId, summary, slots, fidelity, filtered: excluded.size > 0,
+          entries, boundary: compaction.firstKeptEntryId, tail, dropThinking, summary, slots, fidelity, filtered: excluded.size > 0,
         }), fullProse.size > 0);
         const current = ctx.sessionManager.getBranch();
         if (ctx.sessionManager.getSessionId() !== sessionId || latestVerbatimCompaction(current)?.id !== compaction.id ||
@@ -2015,7 +2032,7 @@ export default function (pi: ExtensionAPI) {
           if (!turn.unavailable && !turn.deferred && proposed.has(turn.id)) excluded.add(turn.id);
       }
       const filteredTurnIds = [...excluded];
-      const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars } = sessionPreferences(pi.getSettings(), branchEntries);
+      const { capMode, capBudget, maxUserPromptChars, maxAssistantProseChars, dropTailThinking } = sessionPreferences(pi.getSettings(), branchEntries);
       const { summary, capChange } = buildMechanicalSummary({
         reason, // pi's raw reason, passed through unchanged
         branchEntries,
@@ -2038,9 +2055,13 @@ export default function (pi: ExtensionAPI) {
         capLimit: resolveCapLimit(capMode, capBudget, ctx.model?.contextWindow),
       });
       if (signal?.aborted) return { cancel: true };
-      if (fullProse.size || Object.keys(fidelity).length) checkContextBudget(estimateCheckpoint(pi, ctx, {
-        entries: branchEntries, boundary: preparation.firstKeptEntryId, summary, slots, fidelity, filtered: excluded.size > 0,
-      }), fullProse.size > 0);
+      if (fullProse.size || Object.keys(fidelity).length) {
+        const dropThinking = shouldDropTailThinking(dropTailThinking, ctx.model?.provider);
+        const tail = retainedTailMessages(branchEntries, preparation.firstKeptEntryId, dropThinking ? branchEntries.length : 0, ctx.model);
+        checkContextBudget(estimateCheckpoint(pi, ctx, {
+          entries: branchEntries, boundary: preparation.firstKeptEntryId, tail, dropThinking, summary, slots, fidelity, filtered: excluded.size > 0,
+        }), fullProse.size > 0);
+      }
 
       ctx.ui?.notify?.(
         `transparent-compact: ~${preparation.tokensBefore.toLocaleString()} tokens -> verbatim checkpoint; full transcript kept in the session`,

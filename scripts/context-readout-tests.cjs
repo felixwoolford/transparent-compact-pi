@@ -129,6 +129,8 @@ module.exports = async function (h) {
   const prose = manager.appendMessage(assistant([text("PROSE_WEIGHT " + "P".repeat(40000))]));
   const tail = manager.appendMessage(user("RECENT_TAIL " + "R".repeat(10000)));
   manager.appendContextEdit(tail, { content: [text("TAIL_REPLACED")] });
+  manager.appendCustomEntry("transparent-compact:settings", { dropTailThinking: "on" });
+  manager.appendMessage(assistant([{ type: "thinking", thinking: "OLD_TAIL ".repeat(2000) }]));
   manager.appendCustomMessageEntry("transparent-compact:reorient", "STALE_CHECKLIST".repeat(10000), false, { compactionId: "old" });
   manager.appendMessage({ role: "bashExecution", command: "ignored", output: "EXCLUDED_BASH".repeat(10000), exitCode: 0, excludeFromContext: true, timestamp: 0 });
   let dialogs = 0;
@@ -147,6 +149,7 @@ module.exports = async function (h) {
   assert(prepared.compaction);
   const c = prepared.compaction;
   manager.appendCompaction(c.summary, c.firstKeptEntryId, c.tokensBefore, c.details, true);
+  manager.appendMessage(assistant([{ type: "thinking", thinking: "FRESH_TAIL ".repeat(500) }]));
   assert.throws(() => checkpointContextMessages(c.summary, [], {}, manager.getBranch(), "missing"), /retained context boundary/);
   const system = { role: "system", content: ctx.getSystemPrompt(), toolsAdded: [activeTool], timestamp: 0 };
   const actualTokens = () => {
@@ -170,7 +173,7 @@ module.exports = async function (h) {
     finally { component.dispose(); }
   };
   const baseline = actualTokens();
-  const measuredTail = messageTokens(retainedTailMessages(manager.getBranch(), tail));
+  const measuredTail = messageTokens(retainedTailMessages(manager.getBranch(), tail).filter((m) => !JSON.stringify(m).includes("OLD_TAIL")));
   const earlyRow = (screen) => screen.split("\n").find((line) => line.includes("EARLY_USER"));
   const earlyTokens = (screen) => {
     const match = earlyRow(screen).match(/~(\d+)(k)? /);

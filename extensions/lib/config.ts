@@ -7,12 +7,21 @@ export const estimatedChars = (tokens: number) => Math.floor(tokens * CHARS_PER_
 /** Persistent preferences come from Pi's effective settings. */
 export type CapBudget = { unit: "auto"; value?: never } | { unit: "chars" | "tokens" | "percent"; value: number };
 export type CapMode = "on" | "off" | "warn";
+export const TAIL_THINKING_MODES = ["off", "llama-only", "on"] as const;
+export type DropTailThinking = typeof TAIL_THINKING_MODES[number];
+
+export function shouldDropTailThinking(mode: DropTailThinking, provider?: string): boolean {
+  // Match llama.cpp provider names, not model IDs, Ollama, or arbitrary local endpoints.
+  return mode === "on" || (mode === "llama-only" && /(?:^|[-_.])llama(?:cpp)?(?:$|[-_.])/i.test(provider ?? ""));
+}
+
 export interface Preferences {
   capMode: CapMode;
   capBudget: CapBudget;
   maxUserPromptChars: number;
   warnOnLargePrompts: boolean;
   maxAssistantProseChars: number;
+  dropTailThinking: DropTailThinking;
   lookupModel: string;
   lookupTurns: number;
   lookupMaxCalls: number;
@@ -24,6 +33,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   maxUserPromptChars: 8000,
   warnOnLargePrompts: true,
   maxAssistantProseChars: 8000,
+  dropTailThinking: "llama-only",
   lookupModel: "",
   lookupTurns: 25,
   lookupMaxCalls: 3,
@@ -39,7 +49,7 @@ export const MAIN_MODE_ENTRY = "transparent-compact:main-agent-lookup";
 // session entries are intentionally ignored. TODO(1.x.x): remove this note and
 // the associated autoFilter compatibility fixtures; do not restore the option.
 export const PREFERENCE_KEYS: PreferenceKey[] = ["capMode", "capBudget", "maxUserPromptChars", "warnOnLargePrompts", "maxAssistantProseChars",
-  "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
+  "dropTailThinking", "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
 
 export function validCapBudget(value: unknown): value is CapBudget {
   if (!value || typeof value !== "object") return false;
@@ -77,6 +87,7 @@ export function validPreference(key: PreferenceKey, value: unknown): boolean {
   switch (key) {
     case "capMode": return value === "on" || value === "off" || value === "warn";
     case "capBudget": return validCapBudget(value);
+    case "dropTailThinking": return TAIL_THINKING_MODES.some((mode) => mode === value);
     case "maxUserPromptChars":
     case "maxAssistantProseChars": return integer(value, 0) !== undefined;
     case "warnOnLargePrompts":
@@ -152,6 +163,7 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     maxUserPromptChars: integer(file.maxUserPromptChars, 0) ?? DEFAULT_PREFERENCES.maxUserPromptChars,
     warnOnLargePrompts: typeof file.warnOnLargePrompts === "boolean" ? file.warnOnLargePrompts : DEFAULT_PREFERENCES.warnOnLargePrompts,
     maxAssistantProseChars: integer(file.maxAssistantProseChars, 0) ?? DEFAULT_PREFERENCES.maxAssistantProseChars,
+    dropTailThinking: validPreference("dropTailThinking", file.dropTailThinking) ? file.dropTailThinking as DropTailThinking : DEFAULT_PREFERENCES.dropTailThinking,
     lookupModel: cfg.lookupModel ?? DEFAULT_PREFERENCES.lookupModel, lookupTurns: cfg.lookupTurns, lookupMaxCalls: cfg.lookupMaxCalls,
     mainAgentLookup: cfg.mainAgentLookup,
   };

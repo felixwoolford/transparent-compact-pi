@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { uuidv7 } from "@earendil-works/pi-ai";
 import { buildSessionProjection, estimateTokens } from "@earendil-works/pi-coding-agent";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -61,6 +62,80 @@ function validateTools(messages: AgentMessage[], id: string): void {
   if (pending.size) throw invalid("incomplete tool-call/result groups");
 }
 
+/** Chat Completions can replay plain thinking (including llama.cpp). These
+ * signatures name text fields; signed or opaque provider items aren't editable. */
+function thinkingExcerpt(content: Extract<AgentMessage, { role: "assistant" }>["content"]) {
+  const blocks = content.filter((block) => block.type === "thinking");
+  if (blocks.some((block) => block.redacted || (block.thinkingSignature &&
+      !["reasoning_content", "reasoning", "reasoning_text"].includes(block.thinkingSignature)))) return;
+  // Count across the whole reply. A period followed by whitespace separates
+  // sentences without splitting decimals, paths, or the final punctuation.
+  const full = blocks.map((block) => block.thinking).join("\n").trim();
+  if (!full) return;
+  const thinking = full.split(/(?<=\.)(?=\s)/).slice(-2).join("").trimStart();
+  return { ...blocks[0], thinking };
+}
+
+/** Pi checks call/result pairs before its Responses adapter splits
+ * callId|itemId, so shorten both sides together when omitting reasoning. */
+function projectThinking(messages: AgentMessage[], mode: "tail" | "tools", model?: ExtensionContext["model"], eligible?: Set<AgentMessage>): AgentMessage[] {
+  const responses = model && ["openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(model.api);
+  const pending = new Map<string, string>();
+  const output: AgentMessage[] = [];
+  for (const msg of messages) {
+    // A missing result must not cause an unrelated later ID to be rewritten.
+    if (msg.role === "assistant" || msg.role === "user") pending.clear();
+    if (msg.role === "assistant" && (!eligible || eligible.has(msg)) && msg.content.some((block) => block.type === "thinking")) {
+      // Pi already handles cross-model replay. Leave other providers' opaque IDs alone.
+      const unpair = responses && msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
+      const content: typeof msg.content = [];
+      const excerpt = mode === "tail" && msg.api === "openai-completions" ? thinkingExcerpt(msg.content) : undefined;
+      const lastThinking = excerpt && msg.content.findLast((block) => block.type === "thinking");
+      for (const block of msg.content) {
+        if (block.type === "thinking") {
+          if (mode === "tools") content.push({ type: "text", text: "[Thinking omitted]" });
+          else if (excerpt && block === lastThinking) content.push(excerpt);
+        } else if (unpair && block.type === "toolCall" && block.id.includes("|")) {
+          const [id] = block.id.split("|", 1);
+          pending.set(block.id, id);
+          content.push({ ...block, id });
+        } else content.push(block);
+      }
+      if (content.length) output.push({ ...msg, content });
+    } else if (msg.role === "toolResult" && pending.has(msg.toolCallId)) {
+      output.push({ ...msg, toolCallId: pending.get(msg.toolCallId)! });
+      pending.delete(msg.toolCallId);
+    } else output.push(msg);
+  }
+  return output;
+}
+
+/** Pi clones request messages. Match the projected assistant prefix in order,
+ * before inserting native turns. Entry order (not timestamps or a later filter
+ * revision) separates the retained tail from new replies. If another transform
+ * changed that prefix, don't guess which messages are safe to strip. */
+export function projectTailThinking(messages: AgentMessage[], entries: SessionEntry[], compaction: Extract<SessionEntry, { type: "compaction" }>,
+  model?: ExtensionContext["model"]): AgentMessage[] | undefined {
+  const summary = messages.findLastIndex((msg) => msg.role === "compactionSummary");
+  const cut = entries.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+  if (summary < 0 || cut < 0) return;
+  const before = new Set(entries.slice(cut, entries.indexOf(compaction)).map((entry) => entry.id));
+  const eligible = new Set<AgentMessage>();
+  let index = summary;
+  for (const { sourceEntry, messages: projected } of buildSessionProjection(entries).entries) {
+    if (!before.has(sourceEntry.id)) continue;
+    for (const original of projected) {
+      if (original.role !== "assistant") continue;
+      index++;
+      while (index < messages.length && messages[index].role !== "assistant") index++;
+      const msg = messages[index];
+      if (msg?.role !== "assistant" || msg.timestamp !== original.timestamp || !isDeepStrictEqual(msg.content, original.content)) return;
+      eligible.add(msg);
+    }
+  }
+  return projectThinking(messages, "tail", model, eligible);
+}
+
 /** Project once per draft, even when a whole range switches to native replay.
  * Only validate turns requested by the caller: an unrelated broken turn must
  * not prevent editing another one. */
@@ -79,20 +154,19 @@ export function fidelityReader(entries: SessionEntry[], boundary: string, wanted
     group.push(...content);
     groups.set(id, group);
   }
-  return (id: string, mode: Fidelity): AgentMessage[] => {
+  return (id: string, mode: Fidelity, model?: ExtensionContext["model"]): AgentMessage[] => {
     if (overlaps.has(id)) throw new Error(`Turn ${id} still overlaps the retained recent tail.`);
     if (mode !== "tools" && mode !== "full") throw new Error(`Unknown fidelity mode for turn ${id}.`);
     const messages = groups.get(id);
     if (messages?.[0]?.role !== "user") throw new Error(`Original user turn ${id} is unavailable or explicitly omitted.`);
     validateTools(messages, id);
-    return mode === "full" ? messages : messages.map((msg) => msg.role !== "assistant" ? msg : { ...msg,
-      content: msg.content.map((block) => block.type === "thinking" ? { type: "text" as const, text: "[Thinking omitted]" } : block) });
+    return mode === "full" ? messages : projectThinking(messages, "tools", model);
   };
 }
 
-export function fidelityMessages(entries: SessionEntry[], fidelity: TurnFidelities, boundary: string): Map<string, AgentMessage[]> {
+export function fidelityMessages(entries: SessionEntry[], fidelity: TurnFidelities, boundary: string, model?: ExtensionContext["model"]): Map<string, AgentMessage[]> {
   const ids = Object.keys(fidelity), read = fidelityReader(entries, boundary, new Set(ids));
-  return new Map(ids.map((id) => [id, read(id, fidelity[id])]));
+  return new Map(ids.map((id) => [id, read(id, fidelity[id], model)]));
 }
 
 /** Replace every compacted copy, across span boundaries, with one protected
@@ -140,9 +214,9 @@ export function isExpandedCheckpoint(message: AgentMessage, summary: string): bo
 }
 
 export function expandCheckpoint(message: Extract<AgentMessage, { role: "compactionSummary" }>, summary: string,
-  slots: TurnSlot[], fidelity: TurnFidelities, entries: SessionEntry[], boundary: string): AgentMessage[] {
+  slots: TurnSlot[], fidelity: TurnFidelities, entries: SessionEntry[], boundary: string, model?: ExtensionContext["model"]): AgentMessage[] {
   if (!Object.keys(fidelity).length) return [{ ...message, summary }];
-  const groups = fidelityMessages(entries, fidelity, boundary), output: AgentMessage[] = [], seen = new Set<string>();
+  const groups = fidelityMessages(entries, fidelity, boundary, model), output: AgentMessage[] = [], seen = new Set<string>();
   let from = 0, ending = "";
   for (const slot of slots) {
     if (!Number.isSafeInteger(slot.offset) || typeof slot.marker !== "string" || !slot.marker || slot.offset < from || summary.slice(slot.offset, slot.offset + slot.marker.length) !== slot.marker ||
@@ -218,18 +292,25 @@ export function checkContextBudget({ tokens, contextWindow, reserve }: ContextEs
   }
 }
 
-export function retainedTailMessages(entries: SessionEntry[], boundary: string): AgentMessage[] {
+export function retainedTailMessages(entries: SessionEntry[], boundary: string, stripBefore = 0, model?: ExtensionContext["model"]): AgentMessage[] {
   const cut = entries.findIndex((e) => e.id === boundary);
   if (cut < 0) throw new Error("Cannot locate the retained context boundary.");
-  const tailIds = new Set(entries.slice(cut).map((entry) => entry.id));
-  return originalProjection(entries).filter(({ sourceEntry }) => tailIds.has(sourceEntry.id))
-    .flatMap(({ messages }) => messages).filter((m) => m.role !== "system" && !managed(m));
+  const positions = new Map(entries.map((entry, index) => [entry.id, index]));
+  const tail: AgentMessage[] = [], eligible = new Set<AgentMessage>();
+  for (const { sourceEntry, messages } of originalProjection(entries)) {
+    const index = positions.get(sourceEntry.id)!;
+    if (index < cut) continue;
+    for (const msg of messages) if (msg.role !== "system" && !managed(msg)) {
+      tail.push(msg);
+      if (index < stripBefore) eligible.add(msg);
+    }
+  }
+  return eligible.size ? projectThinking(tail, "tail", model, eligible) : tail;
 }
 
 export function checkpointContextMessages(summary: string, slots: TurnSlot[], fidelity: TurnFidelities,
-  entries: SessionEntry[], boundary: string): AgentMessage[] {
+  entries: SessionEntry[], boundary: string, tail = retainedTailMessages(entries, boundary)): AgentMessage[] {
   const summaryMessage = { role: "compactionSummary" as const, summary, tokensBefore: 0, timestamp: 0 };
-  const tail = retainedTailMessages(entries, boundary);
   return [...expandCheckpoint(summaryMessage, summary, slots, fidelity, entries, boundary), ...tail];
 }
 

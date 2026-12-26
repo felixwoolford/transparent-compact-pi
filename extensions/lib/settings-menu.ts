@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext, Settings } from "@earendil-works/p
 import { fuzzyFilter, Input, Key, matchesKey, SelectList, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { SelectItem } from "@earendil-works/pi-tui";
 import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, DEFAULT_PREFERENCES, parseCapBudget, PREFERENCE_KEYS, preferenceState, recoveryLocked,
-  SETTINGS_ENTRY, validCapBudget, validPreference } from "./config.js";
+  SETTINGS_ENTRY, TAIL_THINKING_MODES, validCapBudget, validPreference } from "./config.js";
 import type { Preferences, PreferenceKey, PreferencePatch } from "./config.js";
 
 type Scope = "session" | "project" | "global";
@@ -18,6 +18,7 @@ const same = (a: unknown, b: unknown) => a === b ||
 const labels: Record<PreferenceKey, string> = {
   capMode: "Cap mode", capBudget: "Cap budget",
   maxUserPromptChars: "User prompt limit", warnOnLargePrompts: "Large prompt warnings", maxAssistantProseChars: "Assistant prose limit",
+  dropTailThinking: "Trim tail thinking",
   lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
@@ -26,6 +27,7 @@ const descriptions: Record<PreferenceKey, string> = {
   maxUserPromptChars: "Characters to keep per user prompt in verbatim checkpoint prose. 0 disables this limit; prompt submission and history are unchanged.",
   warnOnLargePrompts: "Ask before sending a prompt over the user prompt limit in the terminal UI. Turning warnings off leaves the limit unchanged.",
   maxAssistantProseChars: "Characters to keep per assistant message in verbatim checkpoint prose, excluding tool signatures. 0 disables this limit.",
+  dropTailThinking: "Keep the last two sentences of plain Chat Completions thinking in the retained tail. Other reasoning is omitted. Llama only checks the current provider name (e.g. llama.cpp).",
   lookupModel: "Choose from Pi's scoped models, or use the session model. With no model scope configured, all available models are listed.",
   lookupTurns: "Positive integer: maximum substantive search turns per subagent lookup. Continuation pages have a separate ceiling.",
   lookupMaxCalls: "Non-negative integer: consecutive subagent lookup limit. Zero means unlimited.",
@@ -34,6 +36,7 @@ const descriptions: Record<PreferenceKey, string> = {
 export function settingText(key: PreferenceKey, value: Preferences[PreferenceKey]): string {
   if (key === "capBudget") return capBudgetText(value as Preferences["capBudget"]);
   if (key === "mainAgentLookup") return value ? "direct (experimental)" : "subagent";
+  if (key === "dropTailThinking" && value === "llama-only") return "llama only";
   if (typeof value === "boolean") return value ? "on" : "off";
   return key === "lookupModel" && !value ? "session model" : String(value);
 }
@@ -194,7 +197,10 @@ export async function pickSettings(ctx: ExtensionContext, state: ReturnType<type
     const beginEdit = () => {
       const key = PREFERENCE_KEYS[cursor], current = value(key);
       if (key === "capMode") { const modes = ["warn", "on", "off"] as const; edit(key, modes[(modes.indexOf(current as any) + 1) % modes.length]); }
-      else if (typeof current === "boolean") edit(key, !current);
+      else if (key === "dropTailThinking") {
+        const index = TAIL_THINKING_MODES.indexOf(current as Preferences["dropTailThinking"]);
+        edit(key, TAIL_THINKING_MODES[(index + 1) % TAIL_THINKING_MODES.length]);
+      } else if (typeof current === "boolean") edit(key, !current);
       else if (key === "lookupModel") {
         modelItems = lookupModelItems(ctx);
         editing = key; input = new Input({ prompt: "Search: " }); input.focused = focused;
