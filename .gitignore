@@ -4,6 +4,7 @@
 AGENTS.md
 TODOS.md
 
+./cew_working_dir/ 
 stub-overhaul/
 # Dependencies and generated artifacts
 node_modules/
