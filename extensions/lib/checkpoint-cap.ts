@@ -90,6 +90,11 @@ export function labelOpaqueToolRows(span: SpanContent, lines: string[]): string[
     ? `${line} [tool metadata unavailable; location IDs unresolved]` : line);
 }
 
+export function limitUserPrompt(line: string, maxChars: number, guidance: (text: string) => string): string {
+  const end = USER_PREFIX.length + maxChars;
+  return line.length > end ? headPrefix(line, end) + guidance(USER_PROMPT_MARKER) : line;
+}
+
 /** Limit each message's prose before measuring the total checkpoint budget.
  * Keep row indices and canonical spans unchanged.
  */
@@ -98,8 +103,7 @@ export function limitProseLines(span: SpanContent, maxUserPromptChars: number, m
   if (maxUserPromptChars === 0 && maxAssistantProseChars === 0) return span.lines;
   return span.lines.map((line, index) => {
     if (span.protectedLines?.includes(index)) return line;
-    if (maxUserPromptChars > 0 && line.length > USER_PREFIX.length + maxUserPromptChars && line.startsWith(USER_PREFIX))
-      return headPrefix(line, USER_PREFIX.length + maxUserPromptChars) + guidance(USER_PROMPT_MARKER);
+    if (maxUserPromptChars > 0 && isUserLine(line)) return limitUserPrompt(line, maxUserPromptChars, guidance);
     if (maxAssistantProseChars > 0 && line.length > ASSISTANT_PREFIX.length + maxAssistantProseChars && line.startsWith(ASSISTANT_PREFIX))
       return headPrefix(line, ASSISTANT_PREFIX.length + maxAssistantProseChars) + guidance(ASSISTANT_PROSE_MARKER);
     return line;

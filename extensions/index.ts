@@ -33,7 +33,7 @@ import type { Message as AiMessage, Model, Tool as AiTool } from "@earendil-work
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegistry, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { capSpans, isProseLine, labelOpaqueToolRows, limitProseLines, renderToolLine, renderToolStub,
+import { capSpans, isProseLine, isUserLine, labelOpaqueToolRows, limitProseLines, limitUserPrompt, renderToolLine, renderToolStub,
   validatedToolLines, NORMAL_PREVIEW_CHARS, TIGHTENED_ATTR } from "./lib/checkpoint-cap.js";
 import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
 import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, estimatedChars, estimatedTextTokens, legacySummarySelected, sessionPreferences, SETTINGS_ENTRY } from "./lib/config.js";
@@ -925,6 +925,7 @@ function buildMechanicalSummary(opts: {
   cwd: string;
   maxUserPromptChars: number;
   maxAssistantProseChars: number;
+  priorityUserId?: string;
   notify: (msg: string) => void;
   capLimit?: number;
 }): { summary: string; capChange?: CapChange } {
@@ -984,6 +985,25 @@ function buildMechanicalSummary(opts: {
   overhead += closingLine.length + 2;
   const displayLines = allSpans.map((span) => labelOpaqueToolRows(span,
     limitProseLines(span, opts.maxUserPromptChars, opts.maxAssistantProseChars, guidance)));
+  const maxChars = opts.capLimit;
+  let rowBudget = maxChars === undefined ? undefined : Math.max(500, maxChars - overhead);
+  let trimmedPromptSpan: number | undefined;
+  // Match the actual latest input across checkpoints. If it's still in Pi's
+  // tail (or explicitly filtered), no older prompt inherits its priority.
+  if (opts.priorityUserId) for (const [i, span] of allSpans.entries()) {
+    const index = span.lines.findIndex((line, j) => span.turnIds?.[j] === opts.priorityUserId && isUserLine(line));
+    if (index < 0) continue;
+    if (span.protectedLines?.includes(index)) break; // explicit FULL PROSE
+    // Reserve the prompt before all other trimmable rows, even below the
+    // normal 500-character floor. Never change the canonical expansion source.
+    const original = span.lines[index];
+    const prompt = limitUserPrompt(original, maxChars ?? Infinity, guidance);
+    displayLines[i] = displayLines[i].with(index, prompt);
+    allSpans[i] = { ...span, protectedLines: [...(span.protectedLines ?? []), index] };
+    if (maxChars !== undefined) rowBudget = Math.max(0, maxChars - overhead);
+    if (prompt !== original) trimmedPromptSpan = i;
+    break;
+  }
   const anchors = opts.expansionTargets && allSpans.map((span) => {
     const rows = new Map<number, ExpansionAnchor[]>();
     for (const anchor of span.expansionAnchors ?? []) {
@@ -991,7 +1011,6 @@ function buildMechanicalSummary(opts: {
     }
     return rows;
   });
-  const maxChars = opts.capLimit;
   if (maxChars !== undefined && base && base.summary.length > maxChars)
     opts.notify(`transparent-compact: the base block alone is ${base.summary.length.toLocaleString()} chars (budget ${maxChars.toLocaleString()}); it is kept un-capped`);
   if (maxChars !== undefined && retainedChars > maxChars)
@@ -1001,7 +1020,7 @@ function buildMechanicalSummary(opts: {
   if (maxChars !== undefined && nativeChars > maxChars)
     opts.notify(`transparent-compact: full-fidelity turns alone are ~${nativeChars.toLocaleString()} estimated chars (budget ${maxChars.toLocaleString()}); they are kept un-capped.`);
   const owners = opts.previewRows && allSpans.map((): (string | null)[] => []);
-  const capped = capSpans(allSpans, maxChars === undefined ? undefined : Math.max(500, maxChars - overhead), dictionaryCost, guidance,
+  const capped = capSpans(allSpans, rowBudget, dictionaryCost, guidance,
     (anchors || owners) && ((span, index, text, calls, outputIndex) => {
       if (owners) {
         // A folded tool prefix can join rows. Only an unambiguous owner is editable.
@@ -1014,6 +1033,7 @@ function buildMechanicalSummary(opts: {
         if (display) opts.expansionTargets?.push({ text: display, source: anchor.source });
       }
     }), displayLines);
+  if (trimmedPromptSpan !== undefined) capped.trimmed[trimmedPromptSpan] = true;
   const capChange = capped.trimmed.some(Boolean) ? "trimmed" : capped.tightened.some(Boolean) ? "tightened" : undefined;
 
   const parts: string[] = [];
@@ -2034,6 +2054,7 @@ export default function (pi: ExtensionAPI) {
         cwd: ctx.cwd,
         maxUserPromptChars,
         maxAssistantProseChars,
+        priorityUserId: ctx.mode === "tui" ? undefined : branchEntries.findLast((e) => e.type === "message" && e.message.role === "user")?.id,
         notify: (m) => ctx.ui?.notify?.(m, "warning"),
         capLimit: resolveCapLimit(capMode, capBudget, ctx.model?.contextWindow),
       });

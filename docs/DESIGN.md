@@ -4,7 +4,7 @@ This doc is entirely agent-maintained and intentionally highly detailed. For use
 
 # transparent-compact-pi design
 
-Maintenance reference for `0.16.4`. [`package.json`](../package.json) pins Pi `1.11.0` for tests
+Maintenance reference for `0.16.5`. [`package.json`](../package.json) pins Pi `1.11.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md) and [Filtering turns and retaining reads](FILTERING.md).
 Verify design claims against the code and behavior tests.
@@ -436,7 +436,22 @@ unless specified otherwise.
   down to whole tokens, then token budgets round down to whole characters at 3.5 chars/token.
   An active window-based budget without a resolvable window cancels the build. Fixed overhead
   includes the base, span framing and annotations, boundary, and estimated native cost. The
-  remaining row budget has a 500-character floor. The surviving location table costs space too.
+  remaining row budget normally has a 500-character floor. The surviving location table costs space too.
+
+Headless runs (`print`, `json`, `rpc`) often start with a large prompt containing the entire
+task. Automatic compaction can move that prompt out of the verbatim tail while the agent is
+still working on it. Unlike a TUI user, an unattended caller cannot choose a better time to
+compact or respond to a large-prompt warning. The ordinary per-message limit could then hide
+active instructions even when the checkpoint has room for them.
+
+In headless runs, the latest user input on the branch therefore has first claim on the budget.
+Its checkpoint row bypasses the per-message limit and keeps up to the entire aggregate budget
+of prompt text (all of it with the cap off). A longer prompt gets a marked,
+expandable prefix. Other trimmable rows share what remains after the prompt and overhead, without
+the 500-character floor. Framing, truncation markers and explicitly protected content can still
+cause overshoot. This is a rendering choice, not a saved FULL PROSE selection. Each compaction
+matches the latest user ID across spans; when that input is in the verbatim tail, no older
+prompt gets priority. TUI compactions and editor rebuilds use the ordinary limits.
 
 Stored version-2 tool records must round-trip to their canonical row before remapping. The pure
 `capSpans` renderer checks its inputs independently. It neither parses opaque tool text for

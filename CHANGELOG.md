@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.5
+
+- In headless runs only, the latest user prompt now takes priority over other
+  checkpoint content and can use the entire checkpoint budget.
+
 ## 0.16.4
 
 - Raised the default user prompt limit in checkpoints from 4,000 to 8,000

@@ -107,6 +107,48 @@ module.exports = async function (h) {
   assert(!JSON.stringify(hiddenMiddle).includes("ZZZZ"), "new records do not preserve a command tail");
   assert.deepEqual(capSpans(original, 0).lines, [[], []], "the final fallback still terminates below tiny budgets");
 
+  console.log("== Headless checkpoints reserve the latest input, not the entire turn ==");
+  const instruction = "TASK_START " + "a".repeat(9000) + " TASK_END";
+  for (const mode of ["print", "json", "rpc", "tui"]) {
+    const session = SessionManager.inMemory(root);
+    const context = { ...makeContext(session, root), mode, hasUI: mode === "rpc" || mode === "tui" };
+    session.appendCustomEntry("transparent-compact:settings", { maxUserPromptChars: 32, maxAssistantProseChars: 0,
+      capMode: "on", capBudget: { unit: "chars", value: 10000 } });
+    const older = session.appendMessage(user("older ".repeat(1000) + "OLD_END"));
+    const task = session.appendMessage(user(instruction));
+    const reply = session.appendMessage(assistant([text("REPLY " + "b".repeat(2000))]));
+    const tail = session.appendMessage(assistant([text("continuing work")]));
+    const checkpoint = await compact(ext, context, [older, task, reply], tail, "threshold");
+    assert(!checkpoint.summary.includes("OLD_END"));
+    assert.equal(checkpoint.summary.includes(instruction), mode !== "tui", mode);
+    assert.equal(checkpoint.summary.includes("REPLY"), mode === "tui", "only the prompt gets priority");
+    assert(checkpoint.summary.includes("[User]: older "), "other content can use the remainder");
+    const next = session.appendMessage(assistant([text("still working")]));
+    const again = await compact(ext, context, [tail], next, "overflow");
+    assert.equal(again.summary.includes(instruction), mode !== "tui", "reselect the input in an earlier span");
+    const newer = session.appendMessage(user("new task"));
+    const changed = await compact(ext, context, [next], newer);
+    assert(!changed.summary.includes("TASK_END"), "a newer user message in the verbatim tail releases the old prompt");
+  }
+
+  const split = SessionManager.inMemory(root), splitCtx = makeContext(split, root);
+  const budget = 10000, head = "SPLIT_TASK".padEnd(budget - 1, "x"), oversized = head + "😀" + "hidden ending";
+  split.appendCustomEntry("transparent-compact:settings", { capMode: "warn", capBudget: { unit: "chars", value: budget } });
+  const earlier = split.appendMessage(user("DISPLACE_ME")), task = split.appendMessage(user(oversized));
+  const tail = split.appendMessage(assistant([text("verbatim tail")]));
+  const { compaction: partial } = await ext.handlers.session_before_compact({ branchEntries: split.getBranch(), reason: "overflow",
+    signal: new AbortController().signal, preparation: { messagesToSummarize: [split.getEntry(earlier).message],
+      turnPrefixMessages: [split.getEntry(task).message], isSplitTurn: true, firstKeptEntryId: tail, tokensBefore: 50000 } }, splitCtx);
+  assert(partial.summary.isWellFormed() && partial.summary.includes(head) && !partial.summary.includes("😀"));
+  assert(partial.summary.includes('trimmed="true"') && !partial.summary.includes("DISPLACE_ME"));
+  assert.equal(partial.details.span.lines[1], `[User]: ${oversized}`);
+  split.appendCompaction(partial.summary, tail, partial.tokensBefore, partial.details, true);
+  const expanded = await ext.tools.context_expand.execute("headless", { text: "SPLIT_TASK" }, undefined, undefined, splitCtx);
+  assert(!expanded.isError && expanded.content[0].text.endsWith(oversized));
+  split.appendCustomEntry("transparent-compact:settings", { capMode: "off" });
+  const more = split.appendMessage(assistant([text("more work")]));
+  assert((await compact(ext, splitCtx, [tail], more)).summary.includes(oversized), "uncapped headless rebuild restores the complete input");
+
   console.log("== Tool display records contain only bounded presentation ==");
   const displays = SessionManager.inMemory(root);
   displays.appendCustomEntry("transparent-compact:cap-compaction", { mode: "off", budget: { unit: "chars", value: 80000 } });
