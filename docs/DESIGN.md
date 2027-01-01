@@ -664,6 +664,14 @@ are verified as before. Ambiguous matches page candidates; select one with the s
 returned `selector`. Page payloads with the returned `cursor`, keeping other inputs fixed. Empty
 optional strings count as omitted. Restart if the candidate set or source changes.
 
+**Diagnose misses without widening the search.** An empty index or an unmatched numbered label
+gets its own explanation. For an otherwise unmatched quote, `expandCheckpointText` checks the
+current checkpoint's location dictionary first. If exactly one row matches, the tool gives its
+`@N` and suggests quoting a stub that mentions it. If the quote instead appears in the checkpoint
+or projected messages, the tool explains that the quoted text is not expandable. Otherwise it
+reports no matching fragment.
+These checks explain a miss; they never turn a recent message or hidden output into a target.
+
 Expansion of a call returns its recorded arguments and the matched raw result, including text,
 status, structured content when present and an omitted-image count. It can find results outside
 the compaction preparation. A context-edited read can show replacement text inline while expanding
@@ -673,13 +681,26 @@ text, not image bytes.
 
 ### Expansion limits and recovery loops
 
-`maxExpansionChars` applies to the complete recovered payload before pagination, including the
-serialized arguments and result for a tool. If raised above 12,000 or disabled, the ordinary
-12,000-character page size still applies. `expansionBudgetTokens` limits cumulative successful
-response text, including match lists, headers and continuation instructions. Convert the budget
-once at 3.5 characters/token. Recompute usage from persisted `context_expand` results on the active
-branch since the last compaction, not the recovery source override. Sequential execution includes
-earlier siblings. Pruning, settings, user messages and checkpoint revisions do not refill the budget.
+**Limit what enters context rather than evicting earlier results.** An agent comparing two
+outputs may still need the first when it receives the second. Automatic eviction can force it to
+expand the same material repeatedly. Explicit discard asks the agent to manage its own context
+and can come too late: Pi can compact after a batch arrives, before the agent sees it. Checking
+limits before delivery also avoids rewriting earlier results in the cached prompt.
+
+The two limits protect against different ways of filling the context window:
+
+- **One large source.** `maxExpansionChars` (default 12,000) checks the complete payload,
+  including serialized tool arguments and result, before returning any page. Pagination alone
+  would let a large source consume the budget one page at a time. Raising or disabling the
+  limit leaves the 12,000-character page size unchanged.
+- **Many small results.** `expansionBudgetTokens` (default 10,000 estimated tokens) bounds the
+  total successful response text between compactions, including match lists, headers and
+  continuation instructions. A budget refusal means this response would not fit; a smaller one may.
+
+Zero disables either limit independently. Convert the budget once at 3.5 characters/token.
+Recompute usage from persisted `context_expand` results on the active branch since the last
+compaction, not the recovery source override. Sequential execution includes earlier siblings.
+Pruning, settings, user messages and checkpoint revisions do not refill the budget.
 A real compaction resets it even if earlier successful expansions remain in the recent tail.
 
 Size and budget refusals spend no budget and do not count towards the four-failure lock. The tool
@@ -688,9 +709,18 @@ skips the paired call in the new span. Model projection omits expired pairs from
 and native turns, preserving mixed-batch siblings, assistant prose and raw history.
 
 Four consecutive non-limit expansion errors lock the tool, including later calls in the same batch.
-Successful pages and candidate lists reset the streak, as do a different tool result, user message,
-standalone Bash, compaction or revision. Expansion refusals suggest lookup only if it is active and
-has a slot left. Otherwise the agent is told to proceed. Tool declarations stay unchanged.
+Derive the streak from results on the active branch so resume and forks agree. Successful pages
+and candidate lists reset it, as do a different tool result, user message, standalone Bash,
+compaction or revision. Changing the quote or narrating a retry does not. Enforce the lock at
+execution time: removing and restoring a tool changes the prompt prefix and can invalidate the
+provider's cache twice.
+
+On lockout, an unavailable source or a size or budget refusal, suggest lookup only if it is active
+and has a slot left. Otherwise tell the agent to proceed. A lookup refused at its consecutive-call
+limit keeps its existing non-error status: the subagent never ran. `details.recoveryRefused`
+lets the shared safeguard count that refusal without changing how Pi reports the call or mistaking
+a quoted refusal in a successful lookup for another failure. Do not redirect a refused lookup back
+to expansion; that can send the agent back and forth between the two tools.
 
 The shared safeguard counts consecutive failed **batches**, not calls. A successful recovery,
 ordinary work, new input, compaction or revision breaks the streak. After eight rounds the tools
