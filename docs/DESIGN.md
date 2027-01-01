@@ -4,7 +4,7 @@ This doc is entirely agent-maintained and intentionally highly detailed. For use
 
 # transparent-compact-pi design
 
-Maintenance reference for the `0.17.0` development branch. [`package.json`](../package.json) pins Pi `1.11.0` for tests
+Maintenance reference for the `0.90.0` development branch. [`package.json`](../package.json) pins Pi `1.11.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md) and [Filtering turns and retaining reads](FILTERING.md).
 Verify design claims against the code and behavior tests.
@@ -699,7 +699,7 @@ skips its automatic follow-up only when every result in the batch requests termi
 `agent_settled` the extension warns the user once (stderr without a UI) if the final batch was
 stopped by this guard and the run was not aborted. No message is inserted into model context.
 
-### Citation boundary (0.17.0)
+### Citation boundary (0.90.0)
 
 In the default two-tool mode, the lookup subagent appends `[[session:ID]]` to each finding,
 including in a budget-limited write-up. `lookupReport` separates those markers **before**
@@ -822,7 +822,7 @@ format; record deprecation versions and agree on a removal window before droppin
 | Mechanical checkpoint without `span.lines`, or Pi summary | Preserve as an opaque base. Do not reconstruct covered history, parse the base for individual turns or recut the session. |
 | Older spans missing per-row metadata | Render stored text. Without owners, rows are not individually selectable; without a read position, an extra read copy cannot be inserted; without expansion provenance, use branch search rather than quote expansion. Do not guess these fields from prose. |
 | Malformed, unsupported or mismatching tool records | Discard invalid metadata in the working copy before remapping. Surviving opaque tool rows flag unresolved location IDs. The cap may omit these rows but cannot tighten them or infer bindings. |
-| Earlier expansion indexes | The optional `handle` is separate from literal target text. Pre-`0.17.0` indexes still accept quotes. Experimental `E12` indexes accept their saved labels. Rebuilding numbers only sourced calls, without rewriting old checkpoints. |
+| Earlier expansion indexes | The optional `handle` is separate from literal target text. Pre-`0.90.0` indexes still accept quotes. Experimental `E12` indexes accept their saved labels. Rebuilding numbers only sourced calls, without rewriting old checkpoints. |
 | Older optional mode or coverage fields | Missing optional modes mean no such selection; missing coverage timestamps do not get invented. Legacy `[ok]` remains display text, not an observed exit status. |
 | Legacy `compactionMethod` setting or `transparent-compact:compaction-method` entry | Summary writing was retired in `0.15.0`. A saved `summary` selection only triggers a warning; it does not select a writer or rewrite settings. |
 | Legacy `autoFilter` or `transparent-compact:auto-filter` | Ignored since `/filter-auto` was removed in `0.13.2`. They do not disable a `/fl` request. |

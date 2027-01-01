@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.0
+## 0.90.0
 
 - The main agent now prefers `context_expand` for direct recovery from the
   checkpoint. It uses `context_lookup` for questions it cannot readily answer
