@@ -2,8 +2,8 @@
 
 ## 0.90.0
 
-- The main agent now prefers `context_expand` for direct recovery from the
-  checkpoint. It uses `context_lookup` for questions it cannot readily answer
+- The main agent is now encouraged to use `context_expand` for direct recovery from the
+  checkpoint. It prefers `context_lookup` for questions it cannot readily answer
   by expanding a call or passage.
 - Expandable tool calls now have numbered labels such as `[Tool12]`. The agent
   can recover the original arguments and result by label or by quoting the
@@ -14,12 +14,6 @@
   characters per source before pagination and 10,000 estimated tokens of
   expansion results between compactions. Adjust either limit in
   `/compact-settings` or set it to `0` to disable it.
-- After four consecutive failures, `context_expand` temporarily locks. Size and
-  budget refusals don't count towards the lock and disappear from view at the
-  next compaction. The agent is directed to lookup only when it's available.
-- If the agent gets stuck retrying recovery, it receives a stronger warning
-  after eight unsuccessful rounds. After 32, the extension interrupts the
-  loop and notifies you if the entire round failed.
 - Guidance for the main agent is less forensic in tone. It reminds the agent
   that it may still see what it concluded without seeing why.
 - The distinction between the two agents' roles is now more explicit. The
@@ -29,7 +23,7 @@
   against the original conversation,
   distinguish what the assistant reported from what a tool returned, and
   explain what it could not confirm. Its citations are saved in session
-  metadata rather than shown to the main agent.
+  metadata rather than shown to the main agent. 
 
 ## 0.16.5
 
