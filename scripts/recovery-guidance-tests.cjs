@@ -13,85 +13,34 @@ function checkNoFallbackTools(content) {
     "main-agent guidance must not advertise removed recovery tools");
 }
 
-function checkRefFreeRecoveryLanguage(content) {
-  assert.doesNotMatch(content, /\brefs?\b|ref=/i,
-    "current recovery guidance must not advertise checkpoint refs");
-}
-
-function checkRecoveryTriggers(content) {
-  for (const pattern of [/where an earlier finding came from/i, /what a command actually printed/i,
-    /why you reached a conclusion/i, /earlier notes conflict with new evidence/i])
-    assert.match(content, pattern, "provenance and contradiction triggers remain documented");
-}
-
-function checkRecoveryChoices(content) {
-  assert.match(content, /project files for their current contents/, "current file state comes from the filesystem");
-  assert.match(content, /what was observed earlier/, "historical observations are a lookup trigger");
-  assert.match(content, /slow external research or expensive computations/, "lookup can avoid costly repeated work");
-  assert.match(content, /cheap local rereads and recomputations remain reasonable/, "no blanket lookup requirement");
-}
-
 module.exports = function (h) {
   const { ext, factory, load, SessionManager, root, makeContext, user } = h;
-  console.log("== Recovery guidance: hidden history, provenance, contradictions, and source choice (no live-model compliance claim) ==");
-  const lookup = ext.tools.context_lookup;
-  for (const tool of Object.values(ext.tools)) {
-    const advertisement = JSON.stringify({ description: tool.description, promptSnippet: tool.promptSnippet, parameters: tool.parameters });
+  console.log("== Recovery guidance: expansion first, lookup for broader history ==");
+  for (const { description, promptSnippet, parameters } of Object.values(ext.tools)) {
+    const advertisement = JSON.stringify({ description, promptSnippet, parameters });
     checkCurrentRecoveryLanguage(advertisement);
     checkNoFallbackTools(advertisement);
-    checkRefFreeRecoveryLanguage(advertisement);
+    assert.doesNotMatch(advertisement, /\brefs?\b|ref=|nothing is lost|retrieve anything|prefer `?context_lookup/i);
+    assert.match(description, /compaction|compacted/);
+    assert(promptSnippet?.trim(), "each recovery tool provides a prompt snippet");
   }
-  assert(lookup.description.startsWith("Retrieve earlier outputs, findings, decisions, and reasoning hidden by compaction."),
-    "restore the concise compaction-aware opening");
-  checkRecoveryTriggers(lookup.description);
-  assert.doesNotMatch(lookup.description, /unsure what you previously did|What exact command did I use\?|Did that check actually pass\?|Why did I reject that approach\?|otherwise answer from memory/,
-    "lookup advertisement uses the older wording without the added conversational examples");
-  checkRecoveryChoices(lookup.description);
-  assert.doesNotMatch(lookup.description, /before repeating the investigation/i,
-    "advertising does not mandate lookup before ordinary investigation");
-  assert.match(lookup.description, /subagent searches this conversation's full raw active branch in its own context/);
-  assert.match(lookup.description, /returns relevant findings/);
-  const scope = "Use the recovery tools for history established by this conversation or its checkpoint, not project discovery, requirements never supplied, other sessions, or abandoned branches.";
-  assert(lookup.description.includes(scope));
-  assert(lookup.description.indexOf("where an earlier finding came from") < lookup.description.indexOf(scope),
-    "recovery triggers precede restrictions");
-  assert.equal(lookup.promptSnippet, "Retrieve earlier outputs, findings, decisions, and reasoning hidden by compaction, including the provenance of earlier conclusions");
-  assert.equal(lookup.parameters.properties.question.description,
-    "A specific question about earlier in this conversation: an output, source of a finding, reason for a decision, or evidence behind notes that conflict with new observations.");
-  for (const tool of Object.values(ext.tools)) {
-    assert.match(tool.description, /compaction|compacted/, `${tool.name}: description explains compaction recovery`);
-    if (tool.promptSnippet) assert.match(tool.promptSnippet, /compaction/, `${tool.name}: snippet explains compaction recovery`);
-  }
-
-  for (const tool of Object.values(ext.tools)) {
-    assert.doesNotMatch(JSON.stringify({ description: tool.description, promptSnippet: tool.promptSnippet,
-      parameters: tool.parameters }), /\blost\b|nothing is lost|retrieve anything/i,
-    "advertising describes hidden history without promising unrestricted or infallible recovery");
-  }
+  const { context_expand: expand, context_lookup: lookup } = ext.tools;
+  assert.match(expand.description, /stub/);
+  assert.match(expand.promptSnippet, /arguments and output/);
+  assert.match(lookup.description, /context_expand.*subagent/);
+  assert.deepEqual(lookup.parameters.required, ["question"]);
+  assert.deepEqual(expand.parameters.required, ["text"]);
 
   const skill = fs.readFileSync(path.join(__dirname, "../skills/context-retrieval/SKILL.md"), "utf8");
-  const description = skill.match(/^description: (.+)$/m)?.[1];
-  assert(description, "skill has an advertised description");
-  assert.match(description, /using context_lookup after compaction.*target earlier evidence.*phrase effective lookup questions.*handle incomplete findings/,
-    "skill advertisement explains what reading it teaches");
-  assert.doesNotMatch(description, /read before|must read|always read/i, "no mandatory preflight skill read");
-  checkRecoveryTriggers(skill);
-  checkRefFreeRecoveryLanguage(skill);
-  assert.doesNotMatch(skill, /Under size pressure|tools-tightened|trimmed/, "skill omits presentation-tightening guidance");
-  assert.doesNotMatch(skill, /before repeating the\s+investigation/i,
-    "skill does not mandate lookup before ordinary investigation");
   checkCurrentRecoveryLanguage(skill);
   checkNoFallbackTools(skill);
-  assert.match(skill, /You may include an ENTRY id from an earlier recovery result/);
-  assert.match(skill, /A partial search does not establish that something never happened/);
-  assert.match(skill, /including recorded tool outputs and your reasoning/);
-  assert.match(skill, /including downloaded sources/);
-  assert.match(skill, /without re-verifying every fact/);
-  assert.match(skill, /not whether an earlier conclusion was correct/);
-  assert.match(skill, /session audits, debugging, and cross-session analysis are separate/);
+  assert.match(skill, /^description: .*context_expand.*context_lookup/m);
+  assert.doesNotMatch(skill, /read before|must read|always read|prefer `context_lookup`/i);
+  const examples = [...skill.matchAll(/^(context_\w+)\((.*)\)$/gm)];
+  assert.deepEqual(examples.map(match => match[1]), Object.keys(ext.tools));
+  for (const [, tool, args] of examples) assert.deepEqual(Object.keys(JSON.parse(args)), ext.tools[tool].parameters.required);
 
-  // These exercise extension hooks, not the model's choice of tools. Missing
-  // requirements and session-audit prompts must not inject recovery reminders.
+  // Missing requirements and session-audit prompts must not inject recovery reminders.
   for (const prompt of [
     "Help me get started in this unfamiliar project.",
     "Implement the feature. I have not provided its requirements yet.",
@@ -111,5 +60,3 @@ module.exports = function (h) {
 };
 module.exports.checkCurrentRecoveryLanguage = checkCurrentRecoveryLanguage;
 module.exports.checkNoFallbackTools = checkNoFallbackTools;
-module.exports.checkRecoveryTriggers = checkRecoveryTriggers;
-module.exports.checkRecoveryChoices = checkRecoveryChoices;

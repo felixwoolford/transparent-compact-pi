@@ -35,7 +35,11 @@ export class Locations {
   render(ids) {
     const entries = ids ? this.entries.filter(entry => ids.has(entry.id)) : this.entries;
     if (!entries.length) return '';
-    return ['<locations note="lexical references, not verified accesses; ? means unknown cwd">',
+    let note = '`@N` identifies a location, not a tool call.';
+    if (entries.some(entry => entry.kind === 'path' && entry.display.includes(' :: '))) {
+      note += ' `directory :: expression` gives the working directory and an unresolved path expression. `.` denotes the session working directory; `?` denotes an unknown working directory.';
+    }
+    return [`<locations note="${note}">`,
       ...entries.map(entry => `${entry.id} ${entry.kind !== 'path' ? entry.kind.toUpperCase() + ' ' : ''}${JSON.stringify(entry.display)}`),
       '</locations>'].join('\n');
   }

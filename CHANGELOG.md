@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.17.0
+
+- The main agent now prefers `context_expand` for direct recovery from the
+  checkpoint. It uses `context_lookup` for questions it cannot readily answer
+  by expanding a call or passage.
+- Expandable tool calls now have numbered labels such as `[Tool12]`. The agent
+  can recover the original arguments and result by label or by quoting the
+  stub. Quoting still works in older checkpoints that support expansion.
+- `context_expand` now offers a choice when several stubs are quoted together.
+  Earlier expansion calls no longer compete with the original calls for a match.
+- To keep expansions from filling the context window, the defaults are 12,000
+  characters per source before pagination and 10,000 estimated tokens of
+  expansion results between compactions. Adjust either limit in
+  `/compact-settings` or set it to `0` to disable it.
+- After four consecutive failures, `context_expand` temporarily locks. Size and
+  budget refusals don't count towards the lock and disappear from view at the
+  next compaction. The agent is directed to lookup only when it's available.
+- If the agent gets stuck retrying recovery, it receives a stronger warning
+  after eight unsuccessful rounds. After 32, the extension interrupts the
+  loop and notifies you if the entire round failed.
+- Guidance for the main agent is less forensic in tone. It reminds the agent
+  that it may still see what it concluded without seeing why.
+- The distinction between the two agents' roles is now more explicit. The
+  main agent's guidance focuses on what compaction hides, leaving it greater
+  autonomy to decide what to recover and how to continue the task. The lookup
+  subagent receives a more prescriptive investigative brief: check findings
+  against the original conversation,
+  distinguish what the assistant reported from what a tool returned, and
+  explain what it could not confirm. Its citations are saved in session
+  metadata rather than shown to the main agent.
+
 ## 0.16.5
 
 - In headless runs only, the latest user prompt now takes priority over other

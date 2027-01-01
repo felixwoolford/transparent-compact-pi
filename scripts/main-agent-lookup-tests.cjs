@@ -12,7 +12,7 @@ const { assistant, text, call } = require("./reorientation-fixture.cjs");
 const root = path.resolve(__dirname, "..");
 const modeEntry = "transparent-compact:main-agent-lookup";
 const directNames = ["context_list_entries", "context_search", "context_show_entry"];
-const normalNames = ["context_lookup", "context_expand"];
+const normalNames = ["context_expand", "context_lookup"];
 const epoch = Date.parse("2026-01-01T00:00:00Z");
 const user = (content) => ({ role: "user", content, timestamp: epoch });
 const toolText = (result) => result.content.map((b) => b.text ?? "").join("");
@@ -95,7 +95,8 @@ async function main() {
     console.log("== Direct recovery: exclusive real-Pi loadout, skill selection, and explicit opt-in ==");
     const normalManager = SessionManager.inMemory(cwd);
     const normalScript = [assistant([text("Done.")])];
-    const normal = await boot(normalManager, {}, normalScript);
+    // Retain one full page and its batch, but not two, across the second compaction.
+    const normal = await boot(normalManager, { compaction: { enabled: false, keepRecentTokens: 4500 } }, normalScript);
     try {
       assert.deepEqual(recoveryNames(normal), normalNames);
       assert(!normalManager.getEntries().some((e) => e.type === "custom" || e.type === "custom_message" || e.type === "message"), "default startup writes no extension state or messages");
@@ -116,20 +117,33 @@ async function main() {
       const checkpoint = normalManager.getBranch().findLast((entry) => entry.type === "compaction");
       const target = checkpoint.details.expansionTargets.find((entry) => entry.source.entryId === normalIds.a && entry.source.kind === "tool");
       assert(target);
+      normalManager.appendCustomEntry("transparent-compact:settings", { maxExpansionChars: 0 });
+      normal.session.agent.toolExecution = "parallel";
       normalScript.push(assistant([call("context_expand", { text: target.text }, "expand-first")], "toolUse"));
       normalScript.push((context) => {
         const result = context.messages.findLast((message) => message.role === "toolResult" && message.toolName === "context_expand");
         const cursor = /^cursor: ([\w-]+)$/m.exec(toolText(result))?.[1];
         assert(cursor, "actual tool response provides a usable cursor");
-        return assistant([call("context_expand", { text: target.text, cursor }, "expand-next")], "toolUse");
+        return assistant([call("context_expand", { text: target.text, cursor }, "expand-next"),
+          call("context_expand", { text: target.handle }, "expand-over-budget")], "toolUse");
       });
       normalScript.push(assistant([text("Recovered the requested page.")]));
       await normal.session.prompt("Expand the visible read stub.");
       const expanded = normalManager.getBranch().filter((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "context_expand");
-      assert.equal(expanded.length, 2);
-      assert(expanded.every((entry) => !entry.message.isError && toolText(entry.message).startsWith("Historical expansion (ENTRY ")));
+      assert.equal(expanded.length, 3);
+      assert(expanded.slice(0, 2).every((entry) => !entry.message.isError && toolText(entry.message).startsWith("Historical expansion:\n")));
+      assert.equal(expanded[2].message.details.expansionLimit, "budget", "same-batch sibling consumes the remaining allowance");
+      assert(normal.requests.at(-1).messages.some(m => m.toolCallId === "expand-over-budget" && m.isError));
       assert(toolText(expanded[0].message).includes("EVIDENCE_BEGIN"));
       assert(!toolText(expanded[0].message).includes("OLD_REASONING"), "expansion does not pull sibling thinking");
+      await normal.session.compact();
+      assert(normalManager.buildSessionContext().messages.some(m => m.toolCallId === "expand-over-budget"), "Pi retained the batch in the raw tail");
+      normalScript.push(assistant([call("context_expand", { text: target.handle }, "expand-after-reset")], "toolUse"), assistant([text("Done.")]));
+      await normal.session.prompt("Recover again.");
+      const visible = normal.requests.at(-1).messages;
+      assert(!JSON.stringify(visible).includes("expand-over-budget"), "the provider receives neither the expired call nor its result");
+      assert(visible.some(m => m.toolCallId === "expand-next" && !m.isError));
+      assert(visible.some(m => m.toolCallId === "expand-after-reset" && !m.isError));
       assert.equal(normal.nestedCalls(), 0);
     } finally { normal.session.dispose(); }
 
@@ -213,6 +227,7 @@ async function main() {
       assert(!compaction.summary.includes("a subagent searches"));
       assert(!compaction.summary.includes("use context_lookup]"));
       assert(!compaction.summary.includes("context_expand"), "direct mode does not advertise the hidden expansion tool");
+      assert(!compaction.details.expansionTargets.some(t => t.handle), "direct sessions have no expansion handles");
       await run.session.prompt("Continue after compaction.");
       const reminder = manager.getBranch().findLast((e) => e.type === "custom_message" && e.customType === "transparent-compact:reorient");
       assert(reminder && !reminder.content.includes("context_lookup"));

@@ -1,74 +1,56 @@
 ---
 name: context-retrieval
-description: "Guidance for using context_lookup after compaction: how to target earlier evidence, phrase effective lookup questions, and handle incomplete findings."
+description: "Guidance for recovering details hidden by compaction: how to use context_expand, when to use context_lookup, and how to handle incomplete results."
 ---
 
-# Session context recovery
+# Recovering compacted context
 
-## Applicability
+Compaction hides earlier details from your current view.
+The original conversation history, including recorded tool outputs and your reasoning, is preserved in the session and can be retrieved.
+Selected retained reads and the uncompacted tail remain available; recover only
+hidden information needed for the task.
 
-Compaction hides earlier details from your current view. The original conversation
-history, including recorded tool outputs and your reasoning, is preserved in the
-session and can be retrieved. Selected retained reads and the uncompacted tail
-remain available as evidence; recover only hidden information needed for the task.
+## Using `context_expand`
 
-Use the recovery tools for history established by this conversation or its checkpoint,
-not project discovery, requirements never supplied, other sessions, or abandoned branches.
-For unfamiliar project details or missing requirements, inspect project files or
-ask the user instead.
+Recover a tool call's original arguments and result from the compacted checkpoint
+using its label or by quoting its stub. Recover a truncated passage or custom
+message by quoting an excerpt from it.
 
-User-requested session audits, debugging, and cross-session analysis are separate
-tasks, not this recovery workflow. Its filesystem restrictions do not apply to
-those tasks; use ordinary file tools as needed for the requested analysis.
-
-This skill pairs with the `@foliox/transparent-compact-pi` extension, which provides:
-
-- **Verbatim compaction** — a deterministic checkpoint retains user messages, assistant prose, and compact tool-call signatures. Thinking and most tool outputs are removed from the active model context, not from the raw session history. Explicitly selected read outputs remain verbatim in the checkpoint or uncompacted tail. Earlier spans are re-rendered flat, with recovery guidance before them and an evidence-boundary warning after them. Persistent task-relevant recovery reminders follow the retained tail; later compactions replace the old generated reminders rather than duplicating them. An inherited opaque base is kept when needed.
-- **`context_lookup`** — a subagent searches the full raw session branch in its **own** context and returns relevant findings.
-
-Pi normally saves sessions under `~/.pi/agent/sessions/`; custom session locations also work. In-memory sessions retain history only while the process lives and cannot be resumed after exit.
-
-If `context_lookup` is not in your tool list, report that subagent recovery is unavailable.
-
-## When to use
-
-- You need an earlier output, exact error, previously read content, full tool-call arguments, instruction, decision, or reasoning hidden by compaction.
-- You are unsure where an earlier finding came from, what a command actually printed, or why you reached a conclusion.
-- Earlier notes conflict with new evidence and you need to check the historical evidence behind them.
-
-Tool stubs do not preserve the full supporting material. Most output
-and detailed payloads are omitted. Inline observations are historical, not verification
-of unshown details or current state. Unlabelled calls do not establish exit 0 or passing tests.
-
-Prefer `context_lookup` for historical recovery. If you only need to recover one visible tool call’s arguments and recorded result, you can instead quote its stub to `context_expand`. You can also quote a custom-message excerpt or truncated passage to expand it.
-
-Ask `context_lookup` a **specific historical question** to recover hidden supporting
-evidence. This can avoid repeating slow or unreliable research. For example:
-"Where did our earlier Holi 2026 date come from: a
-published source or our own computation? Include the observed output and ENTRY id."
-
-### Lookup or inspect the source?
-
-- Re-read project files when you need their current contents.
-- Prefer lookup when you need what was observed earlier, or when recovering earlier external research or expensive computations would avoid repeating slow or unreliable work.
-- Cheap local rereads (including downloaded sources) and recomputations remain reasonable; needing a current external fact may require fresh research.
-- Retained prose can guide continuation without re-verifying every fact. When uncertainty or a contradiction matters to the current task, check the supporting output or verify current state. Retrieval establishes what was recorded, not whether an earlier conclusion was correct.
-
-## How to ask
+For example, to recover the Python code and its output from
+`[Tool12]: bash{cd @177 && python [body]}`:
 
 ```text
-context_lookup({ question: "What exact error did the earlier test run return for the N=7 case? Include the ENTRY id and observed tool output." })
+context_expand({"text":"Tool12"})
 ```
 
-You may include an ENTRY id from an earlier recovery result in the question to
-narrow the search.
+`Tool12` identifies the tool call; `@177` identifies a location. Ordinary prose,
+location references, previous expansion results and the uncompacted conversation
+cannot be expanded.
 
-For `context_lookup`, only supply `question`. Lookup covers all earlier compactions on the current branch automatically. It does **not** search abandoned branches or unrelated sessions. If the detail is absent, report that limitation instead of claiming it was recovered or widening this recovery search through filesystem tools.
+- **Several matches:** choose by preview and surrounding text. Repeat the same
+  `text` with the returned `selector` and no `cursor`.
+- **More pages:** copy the returned `cursor`, keeping `text` and any `selector`
+  unchanged.
+- **No match:** check that you have copied the label or quotation from the
+  compacted checkpoint. To recover a tool result, quote its stub rather than
+  your earlier description of the result or the output you expect.
 
-## Rules
+## Using `context_lookup`
 
-1. Ask narrowly scoped questions using exact error strings, file paths, function names, or the command whose output you need. Recover tightly related details together; use separate queries for independent facts. Ask the subagent for evidence, not for a solution to the broader task.
-2. Findings cite ENTRY ids and the logical transcript name. Retain these citations when relying on recovered facts. The renderer preserves full thinking, text, tool-call arguments, and tool results, although individual search results have output limits.
-3. Distinguish **user instructions**, **observed tool output**, and **reasoning at the time**. A recovered `[thinking]` block is a historical hypothesis, not verified fact. Earlier assistant prose is not independently observed evidence either.
-4. Historical tool output proves what was observed then, not what is true now. Review uncommitted work and re-verify current build/test state when needed. **Before using `write` to replace an existing file, re-read it unless its current contents are already visible in context. Do not reconstruct unchanged sections from memory.** This is not a blanket reread requirement for small exact-match `edit`s.
-5. Lookups can return incomplete findings or fail. State what remains missing; do not invent details or treat a partial answer as exhaustive. A partial search does not establish that something never happened.
+For history you cannot readily recover by direct expansion, use `context_lookup`
+with a specific historical question. Include any details that might help the
+subagent locate the relevant material.
+
+```text
+context_lookup({"question":"What alternatives did we consider for parsing shell commands, and why did we choose the current approach?"})
+```
+
+## Interpreting recovered material
+
+Recovery is limited to the current branch of this conversation. Expansion returns
+the original material. Lookup returns the subagent's findings from the recorded
+conversation. Historical outputs tell you what you observed then, not necessarily
+what is true now.
+
+A lookup may return incomplete results. If the subagent cannot find something,
+that does not mean it was never recorded.

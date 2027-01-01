@@ -95,7 +95,6 @@ async function compact(ext, ctx, ids, kept, reason = "manual", fileOps) {
   assert(!c.summary.includes("Post-compaction re-orientation"), "checklist belongs after the retained tail, not inside the checkpoint");
   assert(!c.summary.includes("Redo the startup process"));
   assert(c.summary.includes("user and assistant prose is kept verbatim, subject to budget trimming"));
-  assert(c.summary.includes("Retained prose is a record of what was said, not verification of its claims."));
   assert(c.summary.includes("Thinking and most output are removed; selected output observations remain after →."));
   assert(!c.summary.includes("EARLIEST_TOOL_OUTPUT"));
   assert(!c.summary.includes("EARLIEST_THINKING"));
@@ -430,8 +429,8 @@ async function main() {
       await capTests(ext, SessionManager, root, capBudget);
       return;
     }
-    assert.deepEqual(Object.keys(ext.tools), ["context_lookup", "context_expand"]);
-    await lookupTests(helpers);
+    assert.deepEqual(Object.keys(ext.tools), ["context_expand", "context_lookup"]);
+    await lookupTests({ ...helpers, compact });
     await require("./scripts/context-expansion-tests.cjs")({ ...helpers, factory, load, compact, jiti });
     require("./scripts/recovery-guidance-tests.cjs")({ ...helpers, factory, load });
     await require("./scripts/pagination-tests.cjs")(helpers);
@@ -465,20 +464,14 @@ async function main() {
     assert.deepEqual(loadedSkills.diagnostics, []);
     assert.equal(loadedSkills.skills.length, 1);
     assert.equal(loadedSkills.skills[0].name, "context-retrieval");
-    assert(loadedSkills.skills[0].description.includes("context_lookup"));
+    assert.match(loadedSkills.skills[0].description, /context_expand.*context_lookup/);
     const skillText = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
-    assert(skillText.includes("`@foliox/transparent-compact-pi` extension"));
     assert(!skillText.includes("extensions/index.ts"));
-    assert(skillText.includes("only supply `question`"));
-    assert(!skillText.includes("Always use `context_lookup`"));
-    assert(skillText.includes("does **not** search abandoned branches"));
+    assert(skillText.includes('context_lookup({"question":'));
+    assert(skillText.includes('context_expand({"text":'));
     assert(!skillText.includes("Before a long, tool-heavy task"), "ordinary task startup is not a recovery trigger");
-    assert.match(loadedSkills.skills[0].description, /using context_lookup after compaction.*target earlier evidence.*phrase effective lookup questions.*handle incomplete findings/);
-    assert.match(skillText, /history established by this conversation or its checkpoint,\s+not project\s+discovery/);
-    assert.match(skillText, /Selected retained reads and the uncompacted tail\s+remain available as evidence/);
     assert(!skillText.includes("re-read required project documents"));
     assert(!skillText.includes("Re-read any file you are about to modify"));
-    assert(skillText.includes("reasoning at the time"));
 
     console.log("== Three compactions retain raw thinking, arguments, and full output ==");
     const cwd = path.join(root, "project");
@@ -488,7 +481,7 @@ async function main() {
     const c1 = await compact(ext, ctx, [f.u, f.a, f.t], f.kept, "manual", { read: new Set(["src/bar.ts"]), written: new Set(), edited: new Set(["src/foo.ts"]) });
     assert(c1.summary.includes("Please fix the N=7 bug."));
     assert(c1.summary.includes("I will inspect the file."));
-    assert(c1.summary.includes(`[Tools]: read ${require('./scripts/location-test-helpers.cjs').locationId(c1, 'src/foo.ts')}`));
+    assert(c1.summary.includes(`read ${require('./scripts/location-test-helpers.cjs').locationId(c1, 'src/foo.ts')}`));
     assert(!c1.details.span.lines.some((line) => line.includes("[ok]")));
     assert(!c1.summary.includes(argumentsText), "checkpoint truncates long arguments");
     const { convertToLlm } = await jiti.import("@earendil-works/pi-coding-agent");

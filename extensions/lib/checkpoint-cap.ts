@@ -7,7 +7,7 @@ const USER_PREFIX = "[User]: ";
 const ASSISTANT_PREFIX = "[Assistant]: ";
 const USER_PROMPT_MARKER = "… (large user message truncated; if needed, recover with context_expand)";
 const ASSISTANT_PROSE_MARKER = "… (large assistant message truncated; if needed, recover with context_expand)";
-export const isToolLine = (line: string): boolean => line.startsWith(TOOL_PREFIX) || line.startsWith(BASH_EXECUTION_PREFIX);
+export const isToolLine = (line: string): boolean => line.startsWith(TOOL_PREFIX) || line.startsWith(BASH_EXECUTION_PREFIX) || /^\[Tool\d+\]: /.test(line);
 export const isUserLine = (line: string): boolean => line.startsWith(USER_PREFIX);
 export const isProseLine = (line: string): boolean => isUserLine(line) || line.startsWith(ASSISTANT_PREFIX);
 export const FILTER_MARKER = "[Turn manually filtered]";
@@ -19,6 +19,8 @@ export const TIGHTENED_ATTR = ' tools-tightened="true"';
 // Retain the original prefix for every smaller head-only preview.
 export interface CommandPreview { head: string; truncated?: boolean }
 export interface ToolStub {
+  /** Presentation only. Keep the label separate from the literal quote target. */
+  handle?: string;
   prefix: string;
   command?: CommandPreview;
   suffix: string;
@@ -45,7 +47,12 @@ export function renderToolStub(stub: ToolStub, max = NORMAL_PREVIEW_CHARS): stri
   return stub.prefix + (stub.command ? renderCommand(stub.command, max) : "") + stub.suffix;
 }
 export function renderToolLine(calls: ToolStub[], max = NORMAL_PREVIEW_CHARS, prefix = TOOL_PREFIX): string {
-  return prefix + calls.map((call) => renderToolStub(call, max)).join("; ");
+  if (!calls.some(call => call.handle)) return prefix + calls.map(call => renderToolStub(call, max)).join("; ");
+  // Each sibling needs its own label, even when an earlier call is trimmed.
+  return calls.map(call => {
+    const label = !call.handle ? prefix : prefix === TOOL_PREFIX ? `[${call.handle}]: ` : `${prefix}${call.handle} `;
+    return label + renderToolStub(call, max);
+  }).join("; ");
 }
 
 // Stored records are optional/versioned. Require exact canonical round-tripping
@@ -144,7 +151,7 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
     const ownRecords = records[spanIndex];
     return displayLines[spanIndex].map((text, index): Row => {
       const record = ownRecords.get(index);
-      return { index, protected: span.protectedLines?.includes(index) ?? false, text, calls: record?.calls.slice(), mergeable: record?.mergeable ?? false,
+      return { index, protected: span.protectedLines?.includes(index) ?? false, text, calls: record?.calls.slice(), mergeable: !!record?.mergeable && !record.calls.some(call => call.handle),
         preview: NORMAL_PREVIEW_CHARS, prefix: record?.prefix ?? TOOL_PREFIX, foldPrefix: false, tightened: false };
     });
   });
@@ -215,7 +222,7 @@ export function capSpans(spans: SpanContent[], budget = Infinity, extraChars: (i
       // Shorten only the actual prompt prefix, not the per-prompt marker.
       const visiblePrefix = original === line ? line.length : line.length - guidance(USER_PROMPT_MARKER).length;
       const head = headPrefix(original, Math.min(120, visiblePrefix));
-      const stub = `${head}${guidance(`…[truncated +${original.length - head.length} chars — use context_expand to expand, or context_lookup to ask a question]`)}`;
+      const stub = `${head}${guidance(`…[truncated +${original.length - head.length} chars — recover with context_expand]`)}`;
       if (stub.length >= line.length) continue;
       row.text = stub;
       trimmed[span] = true;

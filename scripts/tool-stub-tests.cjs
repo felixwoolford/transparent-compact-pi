@@ -81,7 +81,7 @@ module.exports = async function (h) {
   assert(errorQuote && errorQuote.length <= 160 && JSON.parse(errorQuote).endsWith("…"), "abbreviated output quotes remain closed, escaped, and bounded");
   assert(lines.every((line) => !line.includes("\n")), "output quotes cannot inject checkpoint lines");
   assert.doesNotMatch(c.summary, /\brefs?\b|ref=/i, "no checkpoint markers or guidance advertise refs");
-  assert(c.summary.includes("**Recovering hidden details.** Use `context_lookup`"));
+  assert.match(c.summary, /\*\*Recovering hidden details\.\*\* .*context_expand.*context_lookup/);
 
   const show = (id, includeRelated, extra = {}, context = ctx) =>
     searchTool(ext, context, "show_entry", { id, includeRelated, ...extra });
@@ -97,7 +97,7 @@ module.exports = async function (h) {
 
   const next = manager.appendMessage(user("Next tail"));
   const repeated = await compact(ext, ctx, [kept], next);
-  assert(repeated.summary.includes(line(truncated)), "previews and observations survive repeated compaction unchanged");
+  assert.deepEqual(repeated.details.expansionTargets, c.details.expansionTargets, "handles, previews and observations survive repeated compaction unchanged");
   assert.doesNotMatch(repeated.summary, /\bref=/);
   assert.equal(await show(entryId, true), pair, "appended recovery calls/compactions do not move historical result pairs");
 

@@ -132,6 +132,11 @@ module.exports = async function ({ factory, load, SessionManager, root, makeCont
   assert.equal(filteredRevision.data.compactionId, completed.id);
   assert.deepEqual(filteredRevision.data.filteredTurnIds, [first]);
   assert.equal(snapshots.pruned, displayed(filteredRevision.data.summary));
+  assert.deepEqual(completed.details.expansionTargets.map(t => t.handle), ["Tool1", "Tool2", "Tool3"]);
+  assert.deepEqual(filteredRevision.data.expansionTargets.map(t => t.handle), ["Tool3"], "pruning cannot retarget earlier handles");
+  const expand = (text) => ext.tools.context_expand.execute("filter-check", { text }, undefined, undefined, ctx);
+  assert((await expand("Tool1")).isError, "pruned calls cannot be expanded by number");
+  assert((await expand("[Tool3]")).content[0].text.includes("kept.ts"));
   assert(!snapshots.pruned.includes("RECENT_TAIL"));
   ctx.ui.custom = interact(["c", " ", "]", "x", "r", "esc", "r", "enter"]);
   await command.handler("", ctx);

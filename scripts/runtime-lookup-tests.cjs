@@ -8,7 +8,7 @@ const { pathToFileURL } = require("node:url");
 module.exports = async function runtimeLookupTests(h) {
   const { jiti, piRoot, root, SessionManager, assistant, text, toolCall, toolText } = h;
   const { createAgentSession, ModelRuntime, SettingsManager } = await jiti.import("@earendil-works/pi-coding-agent");
-  const { AssistantMessageEventStream } = await jiti.import("@earendil-works/pi-ai");
+  const { AssistantMessageEventStream, getCurrentTools } = await jiti.import("@earendil-works/pi-ai");
   const { Type } = await jiti.import("typebox");
   const { loadExtensions } = await import(pathToFileURL(path.join(piRoot, "dist/core/extensions/loader.js")).href);
   console.log("== Real Pi turns: assistant persistence, narration, same-batch limits, and parallel compatibility ==");
@@ -61,6 +61,7 @@ module.exports = async function runtimeLookupTests(h) {
       ...(sequential ? [assistant([work("same-batch-reset"), lookup("g")], "toolUse")] : []),
       assistant([text("Done.")]),
     ];
+    const declarations = [];
     let turns = 0;
     runtime.streamSimple = (_model, _context, options) => {
       const lookupCall = options.sessionId !== manager.getSessionId();
@@ -70,7 +71,15 @@ module.exports = async function runtimeLookupTests(h) {
         lookupSessionIds.push(options.sessionId);
         subagentCalls++;
       }
-      const message = lookupCall ? assistant([text("Runtime findings.")]) : scripted[turns++];
+      if (!lookupCall) {
+        declarations.push(JSON.stringify(getCurrentTools(_context.messages)));
+        for (const m of _context.messages.filter(m => m.role === "toolResult" && m.toolName === "context_lookup")) {
+          assert(!m.details?.citations, "provider request omits session-only citation metadata");
+          assert(!toolText(m).includes("[[session:"));
+        }
+      }
+      const source = manager.getBranch().find(e => e.type === "message" && e.message.role === "user");
+      const message = lookupCall ? assistant([text(`Runtime findings. [[session:${source.id}]]`)]) : scripted[turns++];
       assert(message, "unexpected extra model turn");
       const stream = new AssistantMessageEventStream();
       stream.push({ type: "done", reason: message.stopReason, message });
@@ -87,7 +96,9 @@ module.exports = async function runtimeLookupTests(h) {
       settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: "off" }),
     });
     try {
-      await session.bindExtensions({ mode: "json", onError: (error) => { throw new Error(JSON.stringify(error)); } });
+      const notices = [];
+      await session.bindExtensions({ mode: "json", uiContext: { notify: (message, level) => notices.push({ message, level }) },
+        onError: (error) => { throw new Error(JSON.stringify(error)); } });
       session.agent.toolExecution = "parallel";
       await session.prompt("Recover prior evidence.");
       assert.equal(turns, scripted.length);
@@ -103,7 +114,63 @@ module.exports = async function runtimeLookupTests(h) {
       assert.equal(new Set(lookupSessionIds).size, subagentCalls, "independent lookups have separate cache identities");
       const persisted = manager.getBranch().filter((e) => e.type === "message" && e.message.role === "toolResult" && e.message.toolName === "context_lookup");
       assert.equal(persisted.length, observed.length);
+      const firstUser = manager.getBranch().find(e => e.type === "message" && e.message.role === "user");
+      assert.equal(persisted[0].message.details.citations[0].entryId, firstUser.id, "Pi retains citations on the raw branch");
       for (const e of persisted) assert.equal(toolText(e.message), results.get(e.message.toolCallId));
+
+      // Five calls in one parallel-configured batch: block the fifth before
+      // matching without changing the provider-facing tool declarations.
+      scripted.push(assistant([1, 2, 3, 4, 5].map(i => expand(`lock-${i}`)), "toolUse"),
+        assistant([lookup("fallback")], "toolUse"), assistant([text("Recovered.")]));
+      await session.prompt("Recover another item.");
+      const attempts = manager.getBranch().filter(e => e.type === "message" && e.message.role === "toolResult" &&
+        e.message.toolCallId.startsWith("lock-")).map(e => toolText(e.message));
+      assert.equal(attempts.length, 5);
+      assert.doesNotMatch(attempts[2], /locked/);
+      assert.match(attempts[3], /^No matching fragment.*locked.*context_lookup/);
+      assert.match(attempts[4], /context_expand.*locked.*context_lookup/);
+      assert(attempts[3].endsWith(attempts[4]), "blocked calls repeat the lock notice from the fourth failure");
+      const [initial, locked, afterLookup] = declarations.slice(-3);
+      const names = JSON.parse(initial).map(t => t.name);
+      assert(names.includes("context_expand") && names.includes("context_lookup"));
+      assert.equal(locked, initial, "the execution lock preserves the tool prefix");
+      assert.equal(afterLookup, initial, "unlocking also preserves the tool prefix");
+      assert.equal(observed.at(-1)[1], "Runtime findings.");
+
+      if (sequential) {
+        // The guard counts failed assistant batches, not identical questions
+        // or siblings. Pi must actually stop before another provider request.
+        const blocked = prefix => assistant([lookup(prefix + "-1"), lookup(prefix + "-2")], "toolUse");
+        const exhaust = prefix => assistant([1, 2, 3].map(i => lookup(`${prefix}-${i}`)), "toolUse");
+        const failures = prefix => Array.from({ length: 31 }, (_, i) => blocked(`${prefix}-${i}`));
+        const start = turns;
+        assert.equal(notices.length, 0, "ordinary refusals don't interrupt the run");
+        scripted.push(exhaust("successful"), ...failures("denied"), blocked("final"));
+        await session.prompt("Recover the history.");
+        assert.equal(turns, start + 33);
+        assert.equal(subagentCalls, 9, "only three new subagents run");
+        assert.equal(manager.getBranch().at(-1).message.toolCallId, "final-2");
+        assert.equal(notices.length, 1, "one interruption notice for the whole batch");
+        assert.equal(notices[0].level, "warning");
+        const replies = new Map(observed);
+        assert.notEqual(replies.get("denied-7-1"), replies.get("denied-6-1"), "warning starts at round eight");
+        assert.equal(new Set(declarations.slice(start)).size, 1);
+
+        // The same limit also catches alternating refusals and misses, but
+        // real work in the 32nd batch must still get its follow-up.
+        scripted.push(exhaust("next"), ...failures("retry"), assistant([lookup("last"), work("sibling")], "toolUse"),
+          assistant([lookup("after-sibling")], "toolUse"), assistant([text("Done.")]));
+        await session.prompt("A new task.");
+        assert.equal(notices.length, 1, "no interruption notice when a sibling succeeds");
+        assert.equal(turns, scripted.length);
+        assert.equal(observed.at(-1)[1], "Runtime findings.");
+        scripted.push(exhaust("busy"), ...Array.from({ length: 32 }, (_, i) =>
+          assistant([i % 2 ? expand(`miss-${i}`) : lookup(`blocked-${i}`)], "toolUse")));
+        await session.prompt("Alternating failed recovery tools.");
+        assert.equal(turns, scripted.length);
+        assert.equal(manager.getBranch().at(-1).message.toolCallId, "miss-31");
+        assert.equal(notices.length, 2, "a loop ending in expansion also notifies once");
+      }
     } finally {
       session.dispose();
     }

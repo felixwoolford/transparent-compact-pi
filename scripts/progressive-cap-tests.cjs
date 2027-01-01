@@ -234,7 +234,9 @@ module.exports = async function (h) {
   manager.appendCustomEntry("transparent-compact:cap-compaction", { mode: "off", budget: { unit: "chars", value: lineSize } });
   const final = manager.appendMessage(user("Uncapped tail"));
   const restored = await compact(ext, ctx, [next], final);
-  for (const line of first.details.span.lines) assert(restored.summary.includes(line), "restore full 160-char lines from canonical metadata");
+  const unnumbered = restored.summary.replace(/^\[Tool\d+\]: /gm, "[Tools]: ");
+  for (const line of first.details.span.lines) assert(unnumbered.includes(line), "restore full 160-char lines from canonical metadata");
+  assert.deepEqual(restored.details.expansionTargets, first.details.expansionTargets, "restoring the budget restores the numbered index");
   assert(!restored.summary.includes('tools-tightened="true"') && !restored.summary.includes('trimmed="true"'));
   assert.equal(JSON.stringify(manager.getEntry(first.id).details), canonical);
 };

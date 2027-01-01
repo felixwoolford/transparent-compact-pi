@@ -112,7 +112,8 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   const oversizedFile = "src/" + "long-directory/".repeat(100) + "read.md";
   const fixed = (await build([assistant([toolCall("read", { path: oversizedFile }, "oversized")], "toolUse")],
     { budget: 700, fileOps: { read: new Set([oversizedFile]), written: new Set(), edited: new Set() } })).c;
-  assert(!fixed.summary.includes(`[Tools]: read ${locationId(fixed, oversizedFile)}`), "cap removes the tool stub");
+  assert(!fixed.summary.includes(`read ${locationId(fixed, oversizedFile)}`), "cap removes the tool stub");
+  assert.deepEqual(fixed.details.expansionTargets, [], "a dropped call leaves no handle");
   assert(!fixed.summary.includes(oversizedFile), "capping the last reference removes its definition even if operation metadata contains it");
 
   const execution = await build([{ role: "bashExecution", command: `cd '${cwd}' && ` + "x".repeat(2000),
@@ -164,7 +165,7 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
     assert(result.c.summary.includes(`[User]: ${atLimit}\n`));
     assert(result.c.summary.includes(`[Assistant]: ${longReply.slice(0, 8000)}${replyMarker}\n`));
     assert(!result.c.summary.includes("LONG_REPLY_END"));
-    assert(result.c.summary.includes('[Tools]: bash "printf prose-stub" [unknown]'), "tool signatures are not part of the prose limit");
+    assert(result.c.summary.includes('bash "printf prose-stub" [unknown]'), "tool signatures are not part of the prose limit");
     assert.equal(result.c.details.span.lines[0], `[User]: ${oversized}`);
     assert(result.c.details.span.lines.includes(`[Assistant]: ${longReply}`));
   }

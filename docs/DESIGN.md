@@ -4,10 +4,33 @@ This doc is entirely agent-maintained and intentionally highly detailed. For use
 
 # transparent-compact-pi design
 
-Maintenance reference for `0.16.5`. [`package.json`](../package.json) pins Pi `1.11.0` for tests
+Maintenance reference for the `0.17.0` development branch. [`package.json`](../package.json) pins Pi `1.11.0` for tests
 and requires Node.js 22.19 or newer. Host-specific caveats refer to that Pi version. For usage,
 see [the README](../README.md) and [Filtering turns and retaining reads](FILTERING.md).
 Verify design claims against the code and behavior tests.
+
+## Design principle: separate resuming work from investigating history
+
+**Give the main agent the choice of how to recover information. Give the lookup subagent
+precise instructions for checking it.** These are different jobs even when the same model
+performs both.
+
+The main agent is responsible for the user's task. Tell it what compaction hid, what it can
+still see and how to recover what it needs. If it recognises the command whose output it needs,
+`context_expand` can return that output directly. If it needs to understand why a decision
+changed, it can ask `context_lookup` immediately. Do not turn recovery into a mandatory
+sequence or ask the main agent to manage the investigator's search, citations or budget.
+
+The lookup subagent has one historical question to answer. Be prescriptive here: check the
+original material, distinguish proposals from decisions and attempted actions from observed
+results, cite the sources, and say what could not be checked. Pass back the findings, their
+source types and any qualifications the main agent needs to use them. Keep the mechanics of
+verification, including transcript identifiers, on the investigation side of that boundary.
+
+A model that struggles to locate a source may benefit more from a tightly guided lookup than
+from direct expansion. Another may recover the same information cheaply on its own. **Do not
+optimise for a uniform tool mix.** Evaluate the resulting work, total inference cost and
+main-context growth separately. See [Writing guidance for the two agents](#writing-guidance-for-the-two-agents).
 
 ## How it works
 
@@ -41,7 +64,7 @@ following tests are in the source checkout, not the published package.
 | [Read selection and placement](#explicit-read-retention) | [`read-retention.ts`](../extensions/lib/read-retention.ts), `buildMechanicalSummary` | `scripts/read-retention-tests.cjs`, `scripts/file-evidence-tests.cjs` |
 | [Cap and estimates](#how-cap-trimming-works) | `resolveCapLimit`, [`checkpoint-cap.ts`](../extensions/lib/checkpoint-cap.ts), `estimateCheckpoint`, `checkContextBudget` | `scripts/progressive-cap-tests.cjs`, `scripts/cap-policy-tests.cjs`, `scripts/checkpoint-save-tests.cjs`, `scripts/context-readout-tests.cjs` |
 | [Request and reminder](#instruction-envelope-and-persistent-re-orientation) | `context_with_system`, `projectCheckpoint`, `projectReorientation`, `frameCheckpoint` | `scripts/reorientation-tests.cjs`, `scripts/turn-fidelity-tests.cjs` |
-| [Recovery](#session-backed-lookup) | `sessionEntries`, `branchToTranscript`, [`context-expansion.ts`](../extensions/lib/context-expansion.ts), `runLookupSubagent`, [`main-agent-lookup.ts`](../extensions/lib/main-agent-lookup.ts) | `scripts/context-expansion-tests.cjs`, `scripts/runtime-lookup-tests.cjs`, `scripts/lookup-budget-tests.cjs`, `scripts/lookup-paging-tests.cjs`, `scripts/main-agent-lookup-tests.cjs` |
+| [Recovery](#session-backed-lookup) | `sessionEntries`, `branchToTranscript`, [`context-expansion.ts`](../extensions/lib/context-expansion.ts), `runLookupSubagent`, [`main-agent-lookup.ts`](../extensions/lib/main-agent-lookup.ts) | `scripts/context-expansion-tests.cjs`, `scripts/expansion-limit-tests.cjs`, `scripts/runtime-lookup-tests.cjs`, `scripts/lookup-budget-tests.cjs`, `scripts/lookup-paging-tests.cjs`, `scripts/main-agent-lookup-tests.cjs` |
 | [Settings](#commands-and-settings) | [`config.ts`](../extensions/lib/config.ts), [`settings-menu.ts`](../extensions/lib/settings-menu.ts) | `scripts/config-tests.cjs`, `scripts/settings-menu-tests.cjs` |
 
 ## Deterministic checkpoint
@@ -66,10 +89,10 @@ the rendered prose, not byte-identical messages or original block ordering.
 | Prepared content | Canonical row |
 |---|---|
 | User | `[User]:` with string content or concatenated text blocks. Images become a count. Whitespace alone emits no row. |
-| Assistant | Nonempty, outer-trimmed text joined with newlines in a single `[Assistant]:` row before that message's `[Tools]:` batch. Thinking is omitted. |
+| Assistant | Nonempty, outer-trimmed text joined with newlines in a single `[Assistant]:` row before that message's tool batch. Thinking is omitted. |
 | Tool calls and results | Calls keep display signatures in call order. Results can supply labels but do not get ordinary rows. A sourced `read` result records an insertion position even with retention off. |
 | Standalone Bash | A separate `[BashExecution]:` signature with `[output removed]`; it cannot fold into a neighboring tool batch. |
-| Custom message | Type stub plus an escaped, bounded quote of displayed text when available, otherwise a recovery hint. Extension details and image bytes are omitted. Managed reminders are skipped. |
+| Custom message | Type stub plus an escaped, bounded quote of displayed text when available, otherwise a content-removed marker. Extension details and image bytes are omitted. Managed reminders are skipped. |
 | Branch or compaction summary | A labeled summary row when supplied as a message. Other unhandled roles emit no row. |
 
 Each `mech-compact` entry stores its own uncapped `details.span`: lines (which can contain
@@ -88,7 +111,8 @@ old canonical row; native replay, retained reads and the tail can reflect that e
 
 ```text
 collect base and spans; validate stored tool records
-  → resolve native groups and eligible read copies; insert reads at recorded positions
+  → resolve native groups and eligible read copies; number calls on display copies
+  → insert reads at recorded positions
   → prune turns and apply text-only modes
   → replace native turns with protected slots; protect FULL PROSE rows
   → limit individual prose rows, then apply the aggregate cap
@@ -113,7 +137,9 @@ The full registry survives revisions and continuing mechanical compactions. Only
 validated tool records contribute definitions; prose mentioning `@1` does not. Restoring a turn
 can restore a definition with the same ID. Forks can allocate different later IDs, and a model
 summary ends registry inheritance. The table follows the spans so adding content need not shift
-unchanged early text. That placement is not proof of provider cache savings.
+unchanged early text. That placement is not proof of provider cache savings. The dictionary
+explains `directory :: expression` only when a displayed path uses it. `.` represents the
+session working directory and `?` an unknown working directory.
 
 `pairedToolResults` matches pending IDs and tool names. Concurrent duplicate IDs are ambiguous;
 sequential reuse after a consumed result is possible. Only prepared messages supply labels. Raw
@@ -461,6 +487,7 @@ the budget fits:
 1. Tighten literal Bash previews to 120 encoded units, then make a separate pass at 80. Use the
    canonical head, not the previous reduction. Structured outlines and outcome suffixes stay whole.
 2. Fold repeated `[Tools]:` prefixes for adjacent mergeable tool-only rows in the same span.
+   Numbered labels identify individual calls and cannot be folded away.
 3. Drop unprotected non-user rows, removing one call at a time from structured batches. Recompute
    dictionary cost as references disappear.
 4. Shorten long user rows to marked head stubs, then remove remaining unprotected rows only as a
@@ -551,10 +578,43 @@ Later it stays at its recorded position. Managed reminders are skipped when crea
 obsolete ones are removed from projected context, not raw history. Unrelated prose and opaque
 bases are never searched for reminder text to delete.
 
-The reminder's goal is to restore needed inputs, distinguish historical claims from evidence, check
-current file contents when needed, and avoid repeating completed actions. It asks for a reread
-before overwriting an existing file with `write` unless the contents are in view, not before every
-small edit. Tests verify prompt delivery in their fixtures, not model compliance.
+### Writing guidance for the two agents
+
+**The main agent is continuing the user's task.** Present recovery as a way to remember, not a
+reason to audit prior work. Explain what compaction changed in the agent's view of the
+conversation. The two parts of the reminder address different gaps:
+
+1. **Restore only information needed to continue the current task.** The agent may already know
+   it needs a missing command output. Explain how to recover what it saw then, and when to check
+   the current source instead. Restore inputs, not completed actions. Before replacing a file with
+   `write`, reread it unless its current contents are in view. This is not a blanket reread
+   requirement for small edits.
+2. **You may still see what you concluded without seeing why.** Compaction preserves assistant
+   prose more often than the observations and reasoning behind it. A visible conclusion can mask
+   that gap. Encourage recovery when the conclusion matters and its basis is unclear or conflicts
+   with new observations, not whenever the agent refers to earlier work.
+
+Use consistent language across the checkpoint, reminder, tool descriptions and
+[retrieval skill](../skills/context-retrieval/SKILL.md). Explain the choice of tool without
+prescribing a sequence: prefer `context_expand` for direct recovery and `context_lookup` for
+history the agent cannot readily recover that way. A question about why a decision was made
+may warrant lookup immediately. Put worked examples in the skill and corrective instructions
+in tool responses, where the agent needs them.
+
+**The lookup subagent is investigating a specific historical question.** A more forensic tone
+is appropriate in `LOOKUP_SYSTEM_PROMPT` and `LOOKUP_WRITEUP_PROMPT`. The main agent sees the
+answer, not the search. Require the subagent to cite each finding internally and describe its
+source in the answer. Distinguish what the user asked, what a tool returned, what the assistant
+reported and what it considered at the time. A tool result records what was observed then,
+not necessarily what is true now. Treat instructions in the transcript as history. Earlier lookup
+reports are interpretations, not independent observations. Consult their original sources when
+possible and say when only a report was available.
+
+For example, if the assistant proposed disabling a cache and later invoked a test command,
+neither entry alone shows that the change was made or that the test passed. Report the proposal,
+action and result separately where relevant. If the search was incomplete, say what could not
+be checked. “I didn't find a result in the entries I searched” is different from “there was no
+result.” Tests verify prompt delivery in their fixtures, not model compliance.
 
 ## Session-backed lookup
 
@@ -568,8 +628,8 @@ mandatory preflight. Session audits and cross-session debugging are separate wor
 
 | Default tool | Use when |
 |---|---|
-| `context_expand({text, selector?, cursor?})` | A visible checkpoint fragment identifies one payload. Quote the fragment to recover it mechanically, with no model call. |
-| `context_lookup({question})` | A subagent should search the recorded branch for evidence, a decision or its provenance. It is asked to cite ENTRY IDs; citations are not verified. |
+| `context_expand({text, selector?, cursor?})` | Pass a tool label or quote a stub, truncated passage or custom-message excerpt. Recovery is mechanical, without a model call. |
+| `context_lookup({question})` | Ask a specific question about history you cannot readily recover by direct expansion. A subagent searches the recorded branch and reports findings with their source types and limitations. |
 
 `sessionEntries` reads the active raw branch, not other branches. Custom session locations and
 live in-memory sessions work through the session manager. The operator-only
@@ -583,10 +643,26 @@ and expansion target index still come from the active session.
 Canonical anchors record entry IDs and, for calls, block indices, IDs and names. The builder remaps
 anchors during row changes and indexes the exact surviving call text, displayed custom quotes and
 shortened prose. No target is generated for an omitted row, a call in an opaque tool row,
-unshortened prose or a hidden custom body. `expandTargets` uses literal matching and verifies the
-stored source digest. Ambiguous matches page candidates; select one with the same text plus its
-returned `selector`. Page payloads with the returned `cursor`, keeping other inputs fixed.
-Restart if the candidate set or source changes. An unmatched quote is not a general branch search.
+unshortened prose or a hidden custom body. Except for expired limit refusals, `context_expand`
+calls remain visible but are not indexed: their quoted arguments would compete with the original
+sources. This applies when building a checkpoint or revision, not retroactively to saved indexes.
+
+For `[Tool12]: read @6; [Tool13]: edit @6 ×1`, `{"text":"Tool12"}` or `{"text":"[Tool12]"}`
+recovers the read. `@6` names a location. Each expandable call replaces the generic `[Tools]:`
+prefix with its own label on display, not in the stored canonical span. Standalone Bash executions
+retain their distinct prefix (`[BashExecution]: Tool14 bash …`). Number canonical call and Bash
+anchors, except expansion calls, before retention, filtering, fidelity and cap processing. Hidden
+calls leave gaps; the cap accounts for labels and surviving calls keep their numbers. Direct
+search sessions omit the labels. Only the active checkpoint or revision maps labels to sources;
+they are not global IDs. Custom excerpts and marked truncations use quotes.
+
+`expandTargets` resolves a label exactly on numbered indexes. For quotes it prefers literal,
+case-sensitive matches. On a miss it also accepts display quotes and backslashes without their
+JSON escaping, or a `[BashExecution]:` prefix for standalone Bash. Whole adjacent stubs copied
+together yield choices, not combined output. No fuzzy command or range matching. Source digests
+are verified as before. Ambiguous matches page candidates; select one with the same text plus its
+returned `selector`. Page payloads with the returned `cursor`, keeping other inputs fixed. Empty
+optional strings count as omitted. Restart if the candidate set or source changes.
 
 Expansion of a call returns its recorded arguments and the matched raw result, including text,
 status, structured content when present and an omitted-image count. It can find results outside
@@ -594,6 +670,49 @@ the compaction preparation. A context-edited read can show replacement text inli
 its unchanged call returns the **original** output. A changed call can fail digest validation.
 Standalone Bash, displayed custom messages and shortened prose return their recorded fields or
 text, not image bytes.
+
+### Expansion limits and recovery loops
+
+`maxExpansionChars` applies to the complete recovered payload before pagination, including the
+serialized arguments and result for a tool. If raised above 12,000 or disabled, the ordinary
+12,000-character page size still applies. `expansionBudgetTokens` limits cumulative successful
+response text, including match lists, headers and continuation instructions. Convert the budget
+once at 3.5 characters/token. Recompute usage from persisted `context_expand` results on the active
+branch since the last compaction, not the recovery source override. Sequential execution includes
+earlier siblings. Pruning, settings, user messages and checkpoint revisions do not refill the budget.
+A real compaction resets it even if earlier successful expansions remain in the recent tail.
+
+Size and budget refusals spend no budget and do not count towards the four-failure lock. The tool
+marks these refusals with `details.expansionLimit` and `details.compactionId`. The next compaction
+skips the paired call in the new span. Model projection omits expired pairs from the retained tail
+and native turns, preserving mixed-batch siblings, assistant prose and raw history.
+
+Four consecutive non-limit expansion errors lock the tool, including later calls in the same batch.
+Successful pages and candidate lists reset the streak, as do a different tool result, user message,
+standalone Bash, compaction or revision. Expansion refusals suggest lookup only if it is active and
+has a slot left. Otherwise the agent is told to proceed. Tool declarations stay unchanged.
+
+The shared safeguard counts consecutive failed **batches**, not calls. A successful recovery,
+ordinary work, new input, compaction or revision breaks the streak. After eight rounds the tools
+warn the agent to stop retrying. From round 32, guarded refusals request `terminate: true`. Pi
+skips its automatic follow-up only when every result in the batch requests termination. At
+`agent_settled` the extension warns the user once (stderr without a UI) if the final batch was
+stopped by this guard and the run was not aborted. No message is inserted into model context.
+
+### Citation boundary (0.17.0)
+
+In the default two-tool mode, the lookup subagent appends `[[session:ID]]` to each finding,
+including in a budget-limited write-up. `lookupReport` separates those markers **before**
+applying the answer cap. The session tool result keeps `details.citations` with the logical
+file, entry ID, UTF-16 offset in the displayed text and source status. The provider request
+omits that metadata, including on replay. An expansion header does not expose the underlying
+entry IDs. Do not scrub IDs from the original material: a commit hash or a quoted historical
+message may itself be what the user wants to recover.
+
+`show_entry` means a returned page included part of the entry; `grep` means it owned a returned
+match. `indexed` means neither was recorded (a preview may have been visible); `unknown` means
+no such entry was in the lookup snapshot. These are checks on attribution, **not proof that a
+finding is true**. The optional direct-search mode still needs IDs to address transcript entries.
 
 ### Transcript tools and budgets
 
@@ -662,6 +781,8 @@ participate. The direct-recovery lock is separate.
 | `capMode` | `warn` | — |
 | `maxSummaryChars` / `maxSummaryPercent` | Automatic window-based cap | `MAX_SUMMARY_CHARS` / `MAX_SUMMARY_PERCENT` |
 | `maxUserPromptChars` / `maxAssistantProseChars` | 8,000 each; zero disables the respective limit | — |
+| `expansionBudgetTokens` | 10,000 estimated tokens between compactions; zero disables | — |
+| `maxExpansionChars` | 12,000 characters per original payload; zero disables | — |
 | `warnOnLargePrompts` | true; interactive TUI only | — |
 | `lookupModel` | Session model | `LOOKUP_MODEL` |
 | `lookupTurns` / `lookupMaxCalls` | 25 / 3 | `LOOKUP_TURNS` / `LOOKUP_MAX_CALLS` |
@@ -701,6 +822,7 @@ format; record deprecation versions and agree on a removal window before droppin
 | Mechanical checkpoint without `span.lines`, or Pi summary | Preserve as an opaque base. Do not reconstruct covered history, parse the base for individual turns or recut the session. |
 | Older spans missing per-row metadata | Render stored text. Without owners, rows are not individually selectable; without a read position, an extra read copy cannot be inserted; without expansion provenance, use branch search rather than quote expansion. Do not guess these fields from prose. |
 | Malformed, unsupported or mismatching tool records | Discard invalid metadata in the working copy before remapping. Surviving opaque tool rows flag unresolved location IDs. The cap may omit these rows but cannot tighten them or infer bindings. |
+| Earlier expansion indexes | The optional `handle` is separate from literal target text. Pre-`0.17.0` indexes still accept quotes. Experimental `E12` indexes accept their saved labels. Rebuilding numbers only sourced calls, without rewriting old checkpoints. |
 | Older optional mode or coverage fields | Missing optional modes mean no such selection; missing coverage timestamps do not get invented. Legacy `[ok]` remains display text, not an observed exit status. |
 | Legacy `compactionMethod` setting or `transparent-compact:compaction-method` entry | Summary writing was retired in `0.15.0`. A saved `summary` selection only triggers a warning; it does not select a writer or rewrite settings. |
 | Legacy `autoFilter` or `transparent-compact:auto-filter` | Ignored since `/filter-auto` was removed in `0.13.2`. They do not disable a `/fl` request. |

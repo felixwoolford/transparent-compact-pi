@@ -54,7 +54,9 @@ module.exports = async function (h) {
   assert.equal(locationId(second, 'src/a.ts'), aId);
   assert.deepEqual(second.details.locations.slice(0, first.details.locations.length), first.details.locations);
   assert.equal(JSON.stringify(r.manager.getEntry(first.id).details), firstSource);
-  for (const line of first.details.span.lines) assert(second.summary.includes(line));
+  assert.deepEqual(second.details.expansionTargets.slice(0, 3), first.details.expansionTargets);
+  assert.equal(second.details.expansionTargets[3].handle, 'Tool4');
+  for (const line of first.summary.split('\n').filter(line => /^\[(Tool\d+|Tools|User)\]:/.test(line))) assert(second.summary.includes(line));
   const file = path.join(root, 'live-stubs-resume.jsonl');
   saveSession(r.manager, file);
   for (const manager of [SessionManager.open(file), SessionManager.forkFrom(file, cwd, path.join(root, 'live-stub-forks'))]) {

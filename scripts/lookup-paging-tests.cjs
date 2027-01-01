@@ -46,7 +46,6 @@ module.exports = async function lookupPagingTests(h) {
     if (turn === 1) {
       const prompt = JSON.stringify(context.messages);
       assert(prompt.includes("only when omitted content is needed"));
-      assert(prompt.includes("do NOT need to exhaust every page"));
       return response([toolCall("show_entry", { id: hugeId }, "initial-entry")]);
     }
     if (turn === 2) return response([toolCall("grep", { pattern: "^SMALL_ENTRY$", before: 0, after: 0 }, "second-search")]);
@@ -59,7 +58,7 @@ module.exports = async function lookupPagingTests(h) {
     // Explicit defaults are equivalent to the original omitted defaults.
     return response([toolCall("show_entry", { id: hugeId, includeRelated: false, maxLines: 400, ...cursor(output) }, `entry-${turn}`)]);
   });
-  assert.equal(showPages, 4);
+  assert.equal(showPages, 4, fullEntry.answer);
   assert.equal(fullEntry.calls, 6); // five searching/paging requests + write-up
   assert(fullEntry.answer.includes("2-turn limit"));
 

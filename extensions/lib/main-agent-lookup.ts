@@ -13,20 +13,18 @@ const SUBAGENT_SKILL_PATH = fileURLToPath(new URL("../../skills/context-retrieva
 const SKILL_DESCRIPTION = "Guidance for directly recovering compacted context: target earlier evidence, search and read entries, and handle incomplete findings.";
 const DIRECT_INSTRUCTIONS = "**Recovering hidden details.** Search this conversation's recorded history with `context_search`, then read relevant ENTRY ids with `context_show_entry`. Use `context_list_entries` when you need an overview. Recover only evidence needed for the current task; narrow broad searches rather than reading the whole transcript. These tools search the current raw branch across compactions, not project files, other sessions, or abandoned branches.";
 
-function selected(entries: readonly SessionEntry[]): boolean {
+export function usesDirectRecovery(entries: readonly SessionEntry[]): boolean {
   return entries.some((entry) => entry.type === "custom" && entry.customType === MODE_ENTRY);
 }
 
 /** Apply ONLY to generated guidance, never to historical prose or retained output. */
-export function recoveryText(entries: readonly SessionEntry[], text: string): string {
-  if (!selected(entries)) return text;
+export function recoveryText(entries: readonly SessionEntry[], text: string, direct?: string): string {
+  if (!usesDirectRecovery(entries)) return text;
+  if (direct !== undefined) return direct;
   if (text.startsWith("**Recovering hidden details.**")) return DIRECT_INSTRUCTIONS;
-  return text
-    .replace(/ To expand [^.\n]*`context_expand`\./, "")
-    .replace("use context_expand to expand, or context_lookup to ask a question", "use context_lookup")
-    .replace("recover with context_expand", "recover with the context-recovery tools")
-    .replaceAll("`context_lookup`", "the context-recovery tools")
-    .replaceAll("context_lookup", "the context-recovery tools");
+  if (text.startsWith("**Compacted checkpoint boundary:**"))
+    return "**Compacted checkpoint boundary:** Most output and detailed payloads are omitted. Search the recorded branch for hidden evidence.";
+  return text.replace(/`context_(?:lookup|expand)`|context_(?:lookup|expand)/g, "the context-recovery tools");
 }
 
 interface Retrieval {
@@ -38,7 +36,7 @@ interface Backend { list: Retrieval; search: Retrieval; show: Retrieval }
 /** Called once from session_start. No opt-in: no registrations, mutations, messages, or state writes. */
 export function startMainAgentLookup(pi: ExtensionAPI, ctx: ExtensionContext, backend: Backend, scope: string): void {
   const entries = ctx.sessionManager.getEntries();
-  const saved = selected(entries);
+  const saved = usesDirectRecovery(entries);
   const requested = sessionPreferences(pi.getSettings(), ctx.sessionManager.getBranch()).mainAgentLookup;
   if (!saved && !requested) return;
   if (!saved && entries.some((entry) => entry.type === "compaction")) {
@@ -49,7 +47,7 @@ export function startMainAgentLookup(pi: ExtensionAPI, ctx: ExtensionContext, ba
   // This is a session-wide choice. Keep a marker on each visited path so forks
   // inherit it and generated guidance can resolve it from its branch input.
   const markBranch = (context: ExtensionContext) => {
-    if (!selected(context.sessionManager.getBranch())) pi.appendEntry(MODE_ENTRY, {});
+    if (!usesDirectRecovery(context.sessionManager.getBranch())) pi.appendEntry(MODE_ENTRY, {});
   };
   markBranch(ctx);
   pi.on("session_tree", (_event, context) => markBranch(context));

@@ -49,7 +49,7 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   const c = await compact(ext, ctx, ids, kept, "manual", {
     read: new Set(["SPEC.md", "docs/a guide.md"]), written: new Set(), edited: new Set(["changed.ts"]),
   });
-  assert(c.summary.includes(`bash "check"; read ${locationId(c, 'missing.md')} [tool error]`));
+  assert(c.summary.replace(/; \[Tool\d+\]: /g, '; ').includes(`bash "check"; read ${locationId(c, 'missing.md')} [tool error]`));
   assert(c.summary.includes('[Assistant]: All checks passed.'), "assistant prose stays verbatim, not endorsed");
   assert(c.summary.includes('bash "first-reuse"'));
   assert(c.summary.includes('bash "second-reuse" [tool error]'));
@@ -141,6 +141,8 @@ module.exports = async function ({ ext, SessionManager, root, compact, makeConte
   assert(!customRepeated.summary.includes("CUSTOM_OUTPUT_SECRET"));
   // Exercise the public quote/continuation protocol after a second compaction.
   const expand = async (query) => (await ext.tools.context_expand.execute("custom", query, undefined, undefined, customCtx)).content[0].text;
+  assert(!(await expand({ text: stubs[0] })).includes("CUSTOM_OUTPUT_SECRET"));
+  custom.appendCustomEntry("transparent-compact:settings", { maxExpansionChars: cases[0].content.length });
   const firstPage = await expand({ text: stubs[0] });
   const cursor = /^cursor: ([\w-]+)$/m.exec(firstPage)?.[1]; assert(cursor);
   const body = (reply) => reply.slice(reply.indexOf("\n") + 1).split("\n\nMore content is available.")[0];

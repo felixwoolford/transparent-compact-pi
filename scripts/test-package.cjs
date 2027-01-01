@@ -71,7 +71,7 @@ async function main() {
     assert.deepEqual(loaded.errors, [], "real Pi extension loader reports no errors");
     assert.equal(loaded.extensions.length, 1);
     const extension = loaded.extensions[0];
-    assert.deepEqual([...extension.tools.keys()], ["context_lookup", "context_expand"], "lookup and focused expansion are registered for the main agent");
+    assert.deepEqual([...extension.tools.keys()], ["context_expand", "context_lookup"], "expansion is advertised before lookup");
     assert.deepEqual([...extension.commands.keys()], ["compact-settings", "fl", "filter-turns", "retain-reads", "export-checkpoint"], "compaction policy, context editing and checkpoint export commands are registered");
     const lookup = extension.tools.get("context_lookup");
     assert.deepEqual(Object.keys(lookup.definition.parameters.properties), ["question"], "lookup accepts only question");

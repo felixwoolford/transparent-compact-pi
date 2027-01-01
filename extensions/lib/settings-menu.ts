@@ -18,6 +18,7 @@ const same = (a: unknown, b: unknown) => a === b ||
 const labels: Record<PreferenceKey, string> = {
   capMode: "Cap mode", capBudget: "Cap budget",
   maxUserPromptChars: "User prompt limit", warnOnLargePrompts: "Large prompt warnings", maxAssistantProseChars: "Assistant prose limit",
+  expansionBudgetTokens: "Expansion budget (tokens)", maxExpansionChars: "Single expansion (chars)",
   lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
@@ -26,6 +27,8 @@ const descriptions: Record<PreferenceKey, string> = {
   maxUserPromptChars: "Characters to keep per user prompt in verbatim checkpoint prose. 0 disables this limit; prompt submission and history are unchanged.",
   warnOnLargePrompts: "Ask before sending a prompt over the user prompt limit in the terminal UI. Turning warnings off leaves the limit unchanged.",
   maxAssistantProseChars: "Characters to keep per assistant message in verbatim checkpoint prose, excluding tool signatures. 0 disables this limit.",
+  expansionBudgetTokens: `Estimated tokens for expansion results between compactions (${CHARS_PER_TOKEN} chars/token). 0 disables this budget.`,
+  maxExpansionChars: "Maximum characters in one complete expansion, before paging. Larger sources are refused. 0 disables this limit.",
   lookupModel: "Choose from Pi's scoped models, or use the session model. With no model scope configured, all available models are listed.",
   lookupTurns: "Positive integer: maximum substantive search turns per subagent lookup. Continuation pages have a separate ceiling.",
   lookupMaxCalls: "Non-negative integer: consecutive subagent lookup limit. Zero means unlimited.",

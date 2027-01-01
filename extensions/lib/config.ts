@@ -13,6 +13,8 @@ export interface Preferences {
   maxUserPromptChars: number;
   warnOnLargePrompts: boolean;
   maxAssistantProseChars: number;
+  expansionBudgetTokens: number;
+  maxExpansionChars: number;
   lookupModel: string;
   lookupTurns: number;
   lookupMaxCalls: number;
@@ -24,6 +26,8 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   maxUserPromptChars: 8000,
   warnOnLargePrompts: true,
   maxAssistantProseChars: 8000,
+  expansionBudgetTokens: 10000,
+  maxExpansionChars: 12000,
   lookupModel: "",
   lookupTurns: 25,
   lookupMaxCalls: 3,
@@ -39,6 +43,7 @@ export const MAIN_MODE_ENTRY = "transparent-compact:main-agent-lookup";
 // session entries are intentionally ignored. TODO(1.x.x): remove this note and
 // the associated autoFilter compatibility fixtures; do not restore the option.
 export const PREFERENCE_KEYS: PreferenceKey[] = ["capMode", "capBudget", "maxUserPromptChars", "warnOnLargePrompts", "maxAssistantProseChars",
+  "expansionBudgetTokens", "maxExpansionChars",
   "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
 
 export function validCapBudget(value: unknown): value is CapBudget {
@@ -77,6 +82,8 @@ export function validPreference(key: PreferenceKey, value: unknown): boolean {
   switch (key) {
     case "capMode": return value === "on" || value === "off" || value === "warn";
     case "capBudget": return validCapBudget(value);
+    case "expansionBudgetTokens": return integer(value, 0) !== undefined && Number.isSafeInteger(estimatedChars(value as number));
+    case "maxExpansionChars":
     case "maxUserPromptChars":
     case "maxAssistantProseChars": return integer(value, 0) !== undefined;
     case "warnOnLargePrompts":
@@ -152,6 +159,9 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     maxUserPromptChars: integer(file.maxUserPromptChars, 0) ?? DEFAULT_PREFERENCES.maxUserPromptChars,
     warnOnLargePrompts: typeof file.warnOnLargePrompts === "boolean" ? file.warnOnLargePrompts : DEFAULT_PREFERENCES.warnOnLargePrompts,
     maxAssistantProseChars: integer(file.maxAssistantProseChars, 0) ?? DEFAULT_PREFERENCES.maxAssistantProseChars,
+    expansionBudgetTokens: validPreference("expansionBudgetTokens", file.expansionBudgetTokens)
+      ? file.expansionBudgetTokens as number : DEFAULT_PREFERENCES.expansionBudgetTokens,
+    maxExpansionChars: integer(file.maxExpansionChars, 0) ?? DEFAULT_PREFERENCES.maxExpansionChars,
     lookupModel: cfg.lookupModel ?? DEFAULT_PREFERENCES.lookupModel, lookupTurns: cfg.lookupTurns, lookupMaxCalls: cfg.lookupMaxCalls,
     mainAgentLookup: cfg.mainAgentLookup,
   };

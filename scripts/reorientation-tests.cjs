@@ -10,31 +10,20 @@ const reminders = (messages) => messages.filter((m) => m.role === "custom" && m.
 const count = (s, needle) => s.split(needle).length - 1;
 
 function checkChecklist(content) {
-  for (const phrase of [heading, "Compaction hides earlier details from your current view.",
-    "including recorded tool outputs and your reasoning, is preserved in the session and can be retrieved.",
-    "Before using `write` to replace an existing file, re-read it unless its current contents are already visible in context.",
-    "Do not reconstruct unchanged sections from memory.",
-    "**Distinguish earlier claims from supporting evidence.**",
-    "Retained assistant prose records what was said, not independent verification", "do not redo writes",
-    "cheap local rereads and recomputations are reasonable",
-    "If you need an earlier observation, the source of a finding, or the reason for a conclusion that compaction hid, use `context_lookup`.",
-    "This can avoid repeating slow or unreliable research",
-    "If a task-relevant claim has uncertain provenance or conflicts with new evidence",
-    "check its supporting output (using `context_lookup` if hidden) or the current source before treating it as established"])
-    assert(content.includes(phrase), phrase);
+  assert(content.includes(heading));
+  assert.match(content, /context_expand.*context_lookup/);
+  assert.match(content, /do not redo writes/);
+  assert.match(content, /Before using `write`.*re-read/);
   const guidance = require("./recovery-guidance-tests.cjs");
   guidance.checkCurrentRecoveryLanguage(content);
   guidance.checkNoFallbackTools(content);
-  assert(content.indexOf("Re-read project files") < content.indexOf("use `context_lookup`"),
-    "ordinary restoration comes before conditional lookup, not shared advertising text");
-  assert(!content.includes("Ask `context_lookup` where an earlier finding came from"),
-    "re-orientation does not lead with the tool advertisement");
+  assert(!content.includes("Prefer `context_lookup`"));
   assert(!content.includes("before repeating the investigation"), "no mandatory lookup before ordinary investigation");
   assert(!content.includes("Before you state it as fact or base a decision on it"), "no blanket re-verification mandate");
   assert(!content.includes("Re-read any file you are about to modify"), "no blanket edit-target reread");
   assert(!content.includes("Re-read every required document"), "no required-document reread checklist");
   assert(!content.includes("Identify all such documents"), "no rediscovery of reading requirements");
-  assert(!content.includes("checkpoint `ref`") && !content.includes("includeRelated=true"), "checklist does not override lookup-first recovery");
+  assert(!content.includes("checkpoint `ref`") && !content.includes("includeRelated=true"), "checklist does not advertise obsolete recovery interfaces");
 }
 
 function checkEnvelope(summary) {
@@ -49,7 +38,7 @@ function checkEnvelope(summary) {
   assert.equal(count(summary, "**Recovering hidden details.**"), 1);
   require("./recovery-guidance-tests.cjs").checkCurrentRecoveryLanguage(summary);
   const recovery = summary.slice(summary.indexOf("**Recovering hidden details.**")).split("\n\n")[0];
-  assert(recovery.includes("Use `context_lookup` with a specific historical question"));
+  assert.match(recovery, /context_expand.*context_lookup/);
   assert(summary.indexOf("**Recovering hidden details.**") < summary.indexOf("### Compacted conversation"));
   assert.equal(count(summary, boundaryHeading), 1);
   assert(summary.indexOf(boundaryHeading) > summary.lastIndexOf("</compacted-span>"));
@@ -159,7 +148,7 @@ module.exports = async function (h) {
   assert.equal(count(c3.summary, "**Recovering hidden details.**"), 1);
   assert(!c3.summary.includes(heading));
   assert(!c3.summary.includes("**Recovery recap.**"));
-  assert(c3.summary.includes('[Custom message]: custom(type="ordinary") [content removed — use context_lookup]'));
+  assert(c3.summary.includes('[Custom message]: custom(type="ordinary")'));
   assert(!c3.summary.includes("CUSTOM_CONTENT_REMOVED"));
   assert(!JSON.stringify(c3.details.span.lines).includes("CUSTOM_CONTENT_REMOVED"));
   assert(c3.summary.includes(quotedText), "user prose is not mistaken for generated envelope text");
